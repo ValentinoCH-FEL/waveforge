@@ -81,6 +81,19 @@ class PestanaDJ(ttk.Frame):
         fiesta.pack(fill="x", pady=(0, 8))
         self.fila_generos = tk.Frame(fiesta, bg=tema.FONDO)
         self.fila_generos.pack(fill="x", padx=8, pady=8)
+        self.fila_generos.bind("<Configure>", lambda e: self._acomodar_generos())
+
+        fila_buscar = ttk.Frame(izquierda)
+        fila_buscar.pack(fill="x", pady=(0, 6))
+        ttk.Label(fila_buscar, text="🔍").pack(side="left")
+        self.var_buscar = tk.StringVar()
+        self.entrada_buscar = ttk.Entry(fila_buscar, textvariable=self.var_buscar, width=40)
+        self.entrada_buscar.pack(side="left", fill="x", expand=True, padx=(6, 8))
+        self.entrada_buscar.bind("<KeyRelease>", lambda e: self._programar_busqueda())
+        self.etiqueta_buscar = ttk.Label(fila_buscar, text="Busca por canción, artista o género · doble clic: que siga esa",
+                                         foreground=tema.TEXTO_SUAVE)
+        self.etiqueta_buscar.pack(side="left")
+        self._busqueda_id = None
 
         marco_tabla = ttk.Frame(izquierda)
         marco_tabla.pack(fill="both", expand=True)
@@ -105,7 +118,13 @@ class PestanaDJ(ttk.Frame):
         self.boton_avanzado = ttk.Button(izquierda, text="⚙  Opciones avanzadas  ▸",
                                          command=self._alternar_avanzado)
         self.boton_avanzado.pack(anchor="w", pady=(8, 0))
-        self.marco_avanzado = ttk.Frame(izquierda)
+        self.ventana_avanzada = tk.Toplevel(self)
+        self.ventana_avanzada.title("Waveforge · Opciones avanzadas del DJ")
+        self.ventana_avanzada.configure(bg=tema.FONDO)
+        self.ventana_avanzada.withdraw()
+        self.ventana_avanzada.protocol("WM_DELETE_WINDOW", self._alternar_avanzado)
+        self.marco_avanzado = ttk.Frame(self.ventana_avanzada)
+        self.marco_avanzado.pack(fill="both", expand=True, padx=14, pady=12)
         plan = ttk.LabelFrame(self.marco_avanzado, text="Plan de la sesión")
         plan.pack(fill="x", pady=(4, 6))
         fila = ttk.Frame(plan)
@@ -173,10 +192,19 @@ class PestanaDJ(ttk.Frame):
 
         # ================= derecha: la cabina con el copiloto =================
         derecha = ttk.LabelFrame(cuerpo, text="Cabina")
-        derecha.pack(side="left", fill="y")
-        caja = tk.Frame(derecha, bg=tema.FONDO, width=460)
-        caja.pack(fill="both", expand=True, padx=14, pady=12)
-        caja.pack_propagate(False)
+        derecha.pack(side="right", fill="y", before=izquierda)   # primero: nunca queda fuera de pantalla
+        lienzo = tk.Canvas(derecha, bg=tema.FONDO, highlightthickness=0, width=470)
+        barra_cabina = ttk.Scrollbar(derecha, orient="vertical", command=lienzo.yview)
+        lienzo.configure(yscrollcommand=barra_cabina.set)
+        barra_cabina.pack(side="right", fill="y")
+        lienzo.pack(side="left", fill="both", expand=True)
+        caja = tk.Frame(lienzo, bg=tema.FONDO, width=450)
+        lienzo.create_window((10, 10), window=caja, anchor="nw", width=450)
+        caja.bind("<Configure>", lambda e: lienzo.configure(scrollregion=lienzo.bbox("all")))
+        # deslizar la cabina con la rueda del ratón cuando el puntero está encima
+        rueda = lambda e: lienzo.yview_scroll(int(-e.delta / 120), "units")
+        lienzo.bind("<Enter>", lambda e: lienzo.bind_all("<MouseWheel>", rueda))
+        lienzo.bind("<Leave>", lambda e: lienzo.unbind_all("<MouseWheel>"))
 
         def titulo(texto, arriba=16):
             tk.Label(caja, text=texto, bg=tema.FONDO, fg=tema.TEXTO_SUAVE,
@@ -264,11 +292,41 @@ class PestanaDJ(ttk.Frame):
     def _alternar_avanzado(self):
         self._avanzado_abierto = not self._avanzado_abierto
         if self._avanzado_abierto:
-            self.marco_avanzado.pack(fill="x", after=self.boton_avanzado)
-            self.boton_avanzado.config(text="⚙  Opciones avanzadas  ▾")
+            self.ventana_avanzada.deiconify()
+            self.ventana_avanzada.lift()
         else:
-            self.marco_avanzado.pack_forget()
-            self.boton_avanzado.config(text="⚙  Opciones avanzadas  ▸")
+            self.ventana_avanzada.withdraw()
+
+    # ---------- buscador ----------
+
+    def _programar_busqueda(self):
+        if self._busqueda_id is not None:
+            self.after_cancel(self._busqueda_id)
+        self._busqueda_id = self.after(200, self._buscar)
+
+    def _buscar(self):
+        """Muestra solo las canciones que coinciden (sin tildes ni mayúsculas)."""
+        import unicodedata
+
+        def simple(t):
+            return unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode().lower()
+
+        self._busqueda_id = None
+        palabras = simple(self.var_buscar.get()).split()
+        visibles = 0
+        for i, fila in self._filas.items():
+            if not self.tabla.exists(fila):
+                continue
+            c = self.sesion.biblioteca[i]
+            texto = simple(f"{c['titulo']} {c['artista']} {c['genero']}")
+            if all(p in texto for p in palabras):
+                self.tabla.reattach(fila, "", "end")
+                visibles += 1
+            else:
+                self.tabla.detach(fila)
+        self.etiqueta_buscar.config(
+            text=(f"{visibles} resultado{'s' if visibles != 1 else ''} · doble clic: que siga esa" if palabras
+                  else "Busca por canción, artista o género · doble clic: que siga esa"))
 
     def _doble_clic_tabla(self):
         elegida = self.tabla.selection()
@@ -427,6 +485,21 @@ class PestanaDJ(ttk.Frame):
         for genero, cantidad in generos.items():
             BotonAnimado(self.fila_generos, f"🎵  {genero}", lambda g=genero: self._fiesta(g), alto=40,
                          ayuda=f"{cantidad} canciones de {genero}").pack(side="left", padx=(0, 8))
+        self.after(50, self._acomodar_generos)
+
+    def _acomodar_generos(self):
+        """Los botones de género bajan a otra fila si no caben (nunca empujan la cabina)."""
+        botones = self.fila_generos.winfo_children()
+        ancho = max(self.fila_generos.winfo_width(), 300)
+        x = fila = 0
+        for b in botones:
+            b.pack_forget()
+        for b in botones:
+            w = b.winfo_reqwidth() + 8
+            if x and x + w > ancho:
+                fila, x = fila + 1, 0
+            b.grid(row=fila, column=0, sticky="w", padx=(x, 0), pady=2)
+            x += w
 
     def _fiesta(self, genero):
         """Un clic y suena: el DJ mezcla ese género (o variado) sin límite de tiempo."""

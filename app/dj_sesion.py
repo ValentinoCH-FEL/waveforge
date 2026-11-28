@@ -128,6 +128,7 @@ class SesionDJ:
 
     def cargar_carpeta(self, carpeta):
         self._generacion += 1
+        self._tiene_subcarpetas = {}
         self._escala_timbre = None
         self.carpeta = carpeta
         rutas = dj_analisis.listar_canciones(carpeta)
@@ -136,7 +137,7 @@ class SesionDJ:
             # El género sale de la carpeta donde está la canción (USB/Salsa/..., USB/Rock/...): es la
             # clasificación de quien armó el USB. Si está suelta en la raíz, se usa la etiqueta del archivo.
             relativa = os.path.relpath(os.path.dirname(ruta), carpeta)
-            carpeta_genero = None if relativa == "." else relativa.split(os.sep)[0]
+            carpeta_genero = self._genero_de(carpeta, relativa)
             artista, titulo = dj_analisis.de_nombre(ruta)
             cancion = {"ruta": ruta, "titulo": titulo, "artista": artista, "genero": carpeta_genero or "Sin género",
                        "de_carpeta": carpeta_genero is not None, "bpm": None, "tono": None, "camelot": None,
@@ -152,6 +153,22 @@ class SesionDJ:
                                                  daemon=True)
         self._hilo_biblioteca.start()
         return len(rutas)
+
+    def _genero_de(self, carpeta, relativa):
+        """El género sale de la carpeta. Con el USB ordenado como Género/Artista/canción, es la
+        primera carpeta. Si se abre directamente la carpeta de un género (sus subcarpetas son
+        artistas, con canciones sueltas adentro), el género es la carpeta abierta."""
+        base = os.path.basename(os.path.normpath(carpeta)) or None   # E:/ no tiene nombre
+        if relativa == ".":
+            return base
+        primera = relativa.split(os.sep)[0]
+        if primera not in self._tiene_subcarpetas:
+            ruta = os.path.join(carpeta, primera)
+            try:
+                self._tiene_subcarpetas[primera] = any(e.is_dir() for e in os.scandir(ruta))
+            except OSError:
+                self._tiene_subcarpetas[primera] = False
+        return primera if self._tiene_subcarpetas[primera] or base is None else base
 
     @staticmethod
     def _aplicar(cancion, datos):
