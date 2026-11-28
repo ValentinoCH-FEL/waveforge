@@ -78,12 +78,16 @@ def candidatos(audio_a, ana_a, audio_b, ana_b, meta_a=None, meta_b=None, salir_s
     meta_a, meta_b = meta_a or {}, meta_b or {}
     fin_a = ana_a["fin_s"] if salir_s is None else min(salir_s, ana_a["fin_s"])
     local_a = dict(ana_a)
-    g = dj_analisis.grilla_local(audio_a, fin_a - 60.0, fin_a + 0.5, ana_a["bpm"])
+    # el ritmo se mide partiendo del BPM fino de la biblioteca (con el que se eligió la canción),
+    # no del análisis completo, que viene en escalones (95.7, 103.4...) y a veces en 3:2
+    bpm_a = meta_a.get("bpm") or ana_a["bpm"]
+    bpm_b = meta_b.get("bpm") or ana_b["bpm"]
+    g = dj_analisis.grilla_local(audio_a, fin_a - 60.0, fin_a + 0.5, bpm_a)
     local_a.update(g)
 
     desde_b, hasta_b = ana_b["inicio_s"], ana_b["inicio_s"] + 60.0
     propia = dict(ana_b)
-    propia.update(dj_analisis.grilla_local(audio_b, desde_b, hasta_b, ana_b["bpm"]))
+    propia.update(dj_analisis.grilla_local(audio_b, desde_b, hasta_b, bpm_b))
     opciones = [(propia, _vector(local_a, propia, propia, 0.0, meta_a, meta_b))]
     vistos = [propia["bpm"]]
     for factor in (1.0, 2.0, 0.5):
@@ -174,18 +178,15 @@ def nota(caracteristicas):
 def elegir(local_a, opciones):
     """La lectura de B con mejor nota del juez. Sin modelo: la regla de siempre
     (la propia si se puede sincronizar; si no, la forzada que mejor calce)."""
-    sincronizables = [o for o in opciones if dj_motor.compatibles(local_a["bpm"], o[0]["bpm"])]
-    if not sincronizables:
-        return opciones[0][0], None
-    if _cargar() is not None:
-        notas = [nota(c) for _, c in sincronizables]
-        i = int(np.argmax(notas))
-        return sincronizables[i][0], round(notas[i], 2)
+    # Solo la lectura PROPIA del ritmo de B (su tempo real, o el doble o la mitad). Forzar B al
+    # tempo de A (3:2, 4:3...) parecía calzar en salsa —las congas golpean en todas partes— pero
+    # sonaba a dos ritmos encimados. Si los tempos no calzan, no se sincroniza: corte limpio.
     propia = opciones[0]
-    if propia in sincronizables:
+    if not dj_motor.compatibles(local_a["bpm"], propia[0]["bpm"]):
         return propia[0], None
-    mejor = max(sincronizables, key=lambda o: o[1]["calce_b"])
-    return (mejor[0], None) if mejor[1]["calce_relativo"] >= 0.85 else (propia[0], None)
+    if _cargar() is not None:
+        return propia[0], round(nota(propia[1]), 2)
+    return propia[0], None
 
 
 def _como_elector(pred, x, y, parejas):

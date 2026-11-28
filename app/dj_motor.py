@@ -19,7 +19,9 @@ import separador
 from dj_analisis import SR
 
 BEATS = 32                    # largo de la transición: 8 compases
-MAX_DIFERENCIA_TEMPO = 0.08   # hasta ±8 % se igualan los tempos (≈1 semitono); más que eso, corte con eco
+MAX_DIFERENCIA_TEMPO = 0.06   # hasta ±6 % se igualan los tempos; más que eso, corte limpio con eco
+NOTA_SEGURA = 1.4             # nota del juez desde la que el ritmo calza seguro (para encimar canciones completas)
+NOTA_MINIMA = 1.2             # por debajo, ni se sincroniza: corte limpio
 SEGUNDOS_VUELTA = 8.0         # lo que tarda B en volver a su velocidad original
 _MARGEN = SR                  # audio extra a cada lado del tramo que se separa (contexto para la IA)
 _E = 1.0 / BEATS              # un "corte" dura un beat entero: cambia en el beat, pero sin chasquido
@@ -139,13 +141,14 @@ def afinar(audio_a, ana_a, audio_b, ana_b, salir_s=None):
     return local_a, local_b
 
 
-def planear(ana_a, ana_b, rng, pesos=None, beats=BEATS, salir_s=None, entrar_s=None, al_compas=False):
+def planear(ana_a, ana_b, rng, pesos=None, beats=BEATS, salir_s=None, entrar_s=None, al_compas=False,
+            sincronizar=True):
     """Decide dónde y cómo mezclar. Devuelve un plan (dict) o lanza ErrorMezcla si no hay lugar.
     beats: largo de la transición. salir_s: segundo de A donde debe terminar la mezcla (estilo
     aprendido de un DJ que cambia rápido); por defecto, cerca del final de la canción."""
     beats_a, beats_b = ana_a["beats"], ana_b["beats"]
     paso_a, paso_b, diferencia = relacion_tempo(ana_a["bpm"], ana_b["bpm"])
-    sincronizada = diferencia <= MAX_DIFERENCIA_TEMPO
+    sincronizada = diferencia <= MAX_DIFERENCIA_TEMPO and sincronizar
     if not sincronizada:
         paso_a = paso_b = 1
     # A: la mezcla termina ~1 s antes de que se acabe la música, y empieza al inicio de una
@@ -415,7 +418,9 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
 
     # --- voz continua: si A está cantando, su voz sigue entera sobre el ritmo de B hasta que B canta ---
     voz_continua = None
-    if plan["sincronizada"] and not ligero:
+    nota = plan.get("nota_juez")
+    seguro = nota is None or nota >= NOTA_SEGURA   # sin juez (modo sin modelo) se confía en la grilla
+    if plan["sincronizada"] and not ligero and seguro:
         voz_continua = _voz_continua(tramo_a, tramo_b, beats_a, BEATS)
     if voz_continua is not None:
         receta, plan["receta"] = voz_continua, "voz_continua"
@@ -464,11 +469,13 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
         borde = min(256, largo // 4)
         trozo[:borde] *= np.linspace(0, 1, borde, dtype=np.float32)[:, None]
         trozo[-borde:] *= np.linspace(1, 0, borde, dtype=np.float32)[:, None]
-        for k in range(1, 7):
+        from scipy.signal import butter, sosfiltfilt
+        trozo = sosfiltfilt(butter(2, 300, btype="high", fs=SR, output="sos"), trozo, axis=0).astype(np.float32)
+        for k in range(1, 4):  # 3 ecos sin graves que se apagan: no compiten con el ritmo de B
             inicio = corte + (k - 1) * largo
             if inicio + largo > n:
                 break
-            mezcla[inicio:inicio + largo] += trozo * np.float32(0.55 ** k)
+            mezcla[inicio:inicio + largo] += trozo * np.float32(0.42 ** k)
 
     # --- B vuelve de a poco a su velocidad original ---
     cola = np.zeros((0, 2), dtype=np.float32)

@@ -531,7 +531,8 @@ class SesionDJ:
             return anticipada["audio"], anticipada["analisis"]
         audio = dj_analisis.decodificar(cancion["ruta"])
         analisis = dj_analisis.analisis_completo(audio)
-        cancion["bpm"] = round(analisis["bpm"], 1)
+        # (el BPM de la biblioteca NO se pisa: el del análisis completo viene en escalones y el de
+        # la biblioteca es el fino, el mismo con que se eligió la canción)
         return audio, analisis
 
     def _tramo_cancion(self, indice, audio, desde=0):
@@ -557,7 +558,8 @@ class SesionDJ:
         self._sonadas.add(indice)
         try:
             self._stream = sd.OutputStream(samplerate=SR, channels=2, dtype="float32", callback=self._callback,
-                                           blocksize=2048, latency=0.25, device=self.salida_publico)
+                                           blocksize=2048, latency=0.5, device=self.salida_publico)
+            # 0,5 s de colchón: aunque la PC esté ocupada un momento, el sonido no se corta
             self._stream.start()
         except Exception as error:
             self._stream = None
@@ -974,8 +976,11 @@ class SesionDJ:
                     pesos = dict(pesos or {})
                     pesos = {r: (pesos.get(r, 0.5) if r in dj_motor.RECETAS_LIGERAS else 0.0)
                              for r in dj_motor.SINCRONIZADAS}
+                # si el juez no está seguro de que el ritmo calce, no se sincroniza: corte limpio
                 plan = dj_motor.planear(fin_a, ini_b, self._rng, pesos, beats=beats, salir_s=salir_s,
-                                        entrar_s=entrar_s)
+                                        entrar_s=entrar_s,
+                                        sincronizar=nota_juez is None or nota_juez >= dj_motor.NOTA_MINIMA)
+                plan["nota_juez"] = nota_juez
                 plan["ligero"] = ligero
                 plan["regiones_a"] = self._anticipado.get(self.biblioteca[indice]["ruta"], {}).get("regiones")
                 plan["regiones_b"] = self._anticipado.get(cancion_b["ruta"], {}).get("regiones")
@@ -1105,7 +1110,8 @@ class SesionDJ:
         audio_a = tramo_a["audio"]
         audio_b, ana_b = self._cargar(indice_b)
         ahora = tramo_a["pos"] / SR
-        try:  # el juez elige la lectura del ritmo de B que calza con A (doble, mitad, 3:2...)
+        _nota = None
+        try:  # el ritmo, medido fino donde se mezcla; el juez dice si de verdad calza
             la, opciones = dj_juez.candidatos(audio_a, ana_a, audio_b, ana_b, self.biblioteca[indice_a],
                                               self.biblioteca[indice_b], salir_s=ahora + 40.0)
             lb, _nota = dj_juez.elegir(la, opciones)
@@ -1113,7 +1119,9 @@ class SesionDJ:
             la, lb = ana_a, ana_b
         entrar = tramo_a["pos"] / SR + 1.5  # lo que tarda en armarse: entra en el compás siguiente
         plan = dj_motor.planear(la, lb, self._rng, {"sin_bateria": 0, "voz_sobre_ritmo": 0, "eco": 0.2},
-                                entrar_s=entrar, al_compas=True)
+                                entrar_s=entrar, al_compas=True,
+                                sincronizar=_nota is None or _nota >= dj_motor.NOTA_MINIMA)
+        plan["nota_juez"] = _nota
         regiones_a = self._anticipado.get(self.biblioteca[indice_a]["ruta"], {}).get("regiones")
         regiones_b = self._anticipado.get(self.biblioteca[indice_b]["ruta"], {}).get("regiones")
         plan["regiones_a"], plan["regiones_b"] = regiones_a, regiones_b
