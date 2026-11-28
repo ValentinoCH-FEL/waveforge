@@ -81,6 +81,7 @@ RECETAS = {
 # No se elige al azar: preparar() la arma sola cuando B empieza sin batería (ver _puente_de_bateria).
 RECETAS["puente_bateria"] = {"nombre": "Puente de batería", "A": {}, "B": {}}
 RECETAS["puente_instrumento"] = {"nombre": "Puente de instrumento", "A": {}, "B": {}}
+RECETAS["voz_continua"] = {"nombre": "Voz continua", "A": {}, "B": {}}
 SINCRONIZADAS = ("mezcla_larga", "cambio_de_bajo", "sin_bateria", "voz_sobre_ritmo", "eco")
 # Cuánto se usa cada una antes de tener votos: las suaves, más; el corte con eco es para variar.
 PREFERENCIA = {"mezcla_larga": 3.0, "cambio_de_bajo": 2.0, "sin_bateria": 1.5, "voz_sobre_ritmo": 1.0, "eco": 0.3}
@@ -290,6 +291,33 @@ def _fracciones(tramo, beats_rel):
     return {s: _energia_por_beat(tramo[s], beats_rel) / total for s in STEMS}
 
 
+def _voz_continua(tramo_a, tramo_b, beats_rel, beats):
+    """Si A está cantando cuando empieza el cambio, su voz NO se apaga: sigue a la misma intensidad,
+    pero ya sobre el ritmo de B (la batería, el bajo y la melodía de A se van en el primer cuarto y
+    entran los de B). Cuando B empieza a cantar, la voz de A se corta en el respiro más cercano (el
+    compás donde menos canta, para no cortar una palabra) y sigue la voz de B: nunca dos voces a la
+    vez. Si A no está cantando, devuelve None y se usa la mezcla de siempre."""
+    fa, fb = _fracciones(tramo_a, beats_rel), _fracciones(tramo_b, beats_rel)
+    va = _energia_por_beat(tramo_a["voz"], beats_rel)
+    if fa["voz"][:8].mean() < 0.2 or va[:8].mean() < 1e-3:
+        return None                                       # A no está cantando: no hace falta
+    # dónde empieza a cantar B (primer compás con voz de verdad)
+    canta_b = next((k for k in range(4, beats - 3, 4) if fb["voz"][k:k + 4].mean() > 0.15), beats - 4)
+    # el respiro de A: entre 2 compases antes y el momento en que canta B, el compás con menos voz
+    opciones = [k for k in range(max(4, canta_b - 8), canta_b + 1, 4)]
+    corte = min(opciones, key=lambda k: va[k:k + 4].mean() if k + 4 <= len(va) else 9.0)
+    f_corte = corte / beats
+    # Las dos suenan completas y al mismo volumen (ver «igualar volumen» en preparar); en el
+    # compás del cambio, A se corta de golpe (1 beat) y sigue B sola. El bajo de B entra justo
+    # ahí: dos bajos juntos retumban y se pierde el ritmo.
+    receta_a = {s: _corte(f_corte) for s in STEMS}
+    receta_b = {s: _sube(0.0, _E) for s in STEMS}
+    receta_b["bajo"] = _entra(f_corte)
+    receta_b["voz"] = _entra(f_corte)
+    return {"nombre": "Voz continua (canta sobre el ritmo nuevo)", "A": receta_a, "B": receta_b,
+            "corte_voz": f_corte}
+
+
 def _puente_de_instrumento(tramo_a, tramo_b, beats_rel, beats):
     """Si las dos canciones tienen fuerte el mismo instrumento donde se mezclan (guitarra, piano
     o metales), ese instrumento hace de puente: el de A sigue sonando sobre el ritmo de B, y en
@@ -355,8 +383,15 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
     tramo_a = {s: stems_a[s][a0 - a_desde:a0 - a_desde + n] for s in STEMS}
     tramo_b = {s: _muestrear(stems_b[s], origen_b - b_desde).astype(np.float32) for s in STEMS}
 
-    # --- puente de batería: si B empieza sin batería (guitarra, piano), la de A marca el ritmo ---
+    # --- voz continua: si A está cantando, su voz sigue entera sobre el ritmo de B hasta que B canta ---
+    voz_continua = None
     if plan["sincronizada"] and not ligero:
+        voz_continua = _voz_continua(tramo_a, tramo_b, beats_a, BEATS)
+    if voz_continua is not None:
+        receta, plan["receta"] = voz_continua, "voz_continua"
+        RECETAS["voz_continua"]["nombre"] = voz_continua["nombre"]
+    # --- puente de batería: si B empieza sin batería (guitarra, piano), la de A marca el ritmo ---
+    elif plan["sincronizada"] and not ligero:
         puente = _puente_de_bateria(tramo_a, tramo_b, beats_a, BEATS)
         if puente is not None:
             receta = puente
@@ -367,10 +402,22 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
                 receta, plan["receta"] = puente, "puente_instrumento"
                 RECETAS["puente_instrumento"]["nombre"] = puente["nombre"]
 
+    # --- igualar volumen: cada canción viene grabada a un volumen distinto. Durante el cambio, A
+    #     se lleva de a poco (2 beats) al volumen de B: suenan con la misma intensidad y, cuando B
+    #     queda sola, sigue igual de fuerte (B no se toca, así no salta al terminar la mezcla) ---
+    def _rms(x):
+        return float(np.sqrt(np.mean(np.square(x, dtype=np.float64)))) + 1e-9
+    total_a = sum(tramo_a[s] for s in STEMS)
+    total_b = sum(tramo_b[s] for s in STEMS)
+    mitad = n // 2
+    igualar = float(np.clip(_rms(total_b[mitad:]) / _rms(total_a[:mitad]), 0.5, 2.0))
+    ganancia_a = np.interp(fraccion, [0.0, 2.0 / BEATS], [1.0, igualar]).astype(np.float32)[:, None]
+    plan["igualar_volumen"] = round(igualar, 2)
+
     # --- aplicar la receta ---
     mezcla = np.zeros((n, 2), dtype=np.float32)
     for s in STEMS:  # las recetas que no nombran guitarra o piano los tratan como «otros»
-        mezcla += tramo_a[s] * _envolvente(receta["A"].get(s, receta["A"]["otros"]), fraccion)
+        mezcla += tramo_a[s] * ganancia_a * _envolvente(receta["A"].get(s, receta["A"]["otros"]), fraccion)
         mezcla += tramo_b[s] * _envolvente(receta["B"].get(s, receta["B"]["otros"]), fraccion)
 
     if "eco" in receta:  # el último beat de A antes del corte se repite, cada vez más bajo

@@ -581,8 +581,9 @@ class SesionDJ:
                 tramo_b = self._preparar_siguiente(indice, audio_a, ana_a, tramo_a, parar)
                 if self._ya is not None:  # «Mezclar ya» mientras se preparaba: manda lo del DJ
                     tramo_b, self._ya = self._ya, None
-            if tramo_b is None and self._pedido and not parar.is_set():
-                # el DJ eligió mientras se preparaba la automática: se atiende ya su pedido
+            while tramo_b is None and self._pedido and not parar.is_set():
+                # el DJ eligió mientras se preparaba: se atiende su última elección (si vuelve a
+                # cambiar de idea, esa interrumpe a esta y se atiende la nueva)
                 pedido, self._pedido = self._pedido, None
                 tramo_b = self._preparar_siguiente(indice, audio_a, ana_a, tramo_a, parar,
                                                    indice_b=pedido.get("indice"), entrar_s=pedido.get("entrar_s"))
@@ -854,8 +855,9 @@ class SesionDJ:
                 plan["regiones_a"] = self._anticipado.get(self.biblioteca[indice]["ruta"], {}).get("regiones")
                 plan["regiones_b"] = self._anticipado.get(cancion_b["ruta"], {}).get("regiones")
                 sin_anticipar = not plan["regiones_a"] or not plan["regiones_b"]
-                # una elección del DJ (copiloto) interrumpe la preparación automática
-                interrumpir = (lambda: parar.is_set() or self._ya is not None) if elegida is not None else                     (lambda: parar.is_set() or self._pedido is not None or self._ya is not None)
+                # la última elección del DJ interrumpe lo que se esté preparando (aunque fuera otra
+                # elección suya): si cambia de idea, se atiende la nueva al instante
+                interrumpir = (lambda: parar.is_set() or self._pedido is not None or self._ya is not None)
                 resultado = dj_motor.preparar(audio_a, fin_a, audio_b, ini_b, plan, cancelado=interrumpir)
                 if resultado is None:
                     return None
