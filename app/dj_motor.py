@@ -254,6 +254,36 @@ def _de_regiones(regiones, desde, hasta):
     return None
 
 
+BANDAS_HZ = (250.0, 4000.0)  # graves < 250 Hz < medios < 4 kHz < agudos (como las perillas de un DJ)
+
+
+def _separar_bandas(audio):
+    from scipy.signal import butter, sosfiltfilt
+    graves = sosfiltfilt(butter(4, BANDAS_HZ[0], btype="low", fs=SR, output="sos"), audio, axis=0)
+    agudos = sosfiltfilt(butter(4, BANDAS_HZ[1], btype="high", fs=SR, output="sos"), audio, axis=0)
+    return graves, audio - graves - agudos, agudos
+
+
+def _igualar_bandas(parte_a, referencia_a, referencia_b, fraccion, beats):
+    """Ecualiza A para que su balance de graves/medios/agudos sea el de B (ganancia por banda
+    entre 0,6 y 1,6, que entra de a poco en 2 beats). Devuelve (A ecualizada, ganancias)."""
+    def rms(x):
+        return float(np.sqrt(np.mean(np.square(x, dtype=np.float64)))) + 1e-9
+    bandas_ra = _separar_bandas(referencia_a)
+    bandas_rb = _separar_bandas(referencia_b)
+    total_ra, total_rb = rms(referencia_a), rms(referencia_b)
+    ganancias = []
+    for xa, xb in zip(bandas_ra, bandas_rb):
+        # proporción de cada banda en B / en A (el volumen general ya se igualó aparte)
+        g = (rms(xb) / total_rb) / (rms(xa) / total_ra)
+        ganancias.append(float(np.clip(g, 0.6, 1.6)))  # como las perillas de una consola: sin exagerar
+    rampa = np.clip(fraccion * beats / 2.0, 0.0, 1.0).astype(np.float32)[:, None]
+    salida = np.zeros_like(parte_a)
+    for banda, g in zip(_separar_bandas(parte_a), ganancias):
+        salida += banda.astype(np.float32) * (1.0 + (g - 1.0) * rampa)
+    return salida, [round(g, 2) for g in ganancias]
+
+
 def _energia_por_beat(pista, beats_rel):
     """Energía (RMS) de una pista en cada beat de la transición."""
     bordes = np.clip(np.round(beats_rel).astype(int), 0, len(pista))
@@ -415,10 +445,17 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
     plan["igualar_volumen"] = round(igualar, 2)
 
     # --- aplicar la receta ---
+    parte_a = np.zeros((n, 2), dtype=np.float32)
     mezcla = np.zeros((n, 2), dtype=np.float32)
     for s in STEMS:  # las recetas que no nombran guitarra o piano los tratan como «otros»
-        mezcla += tramo_a[s] * ganancia_a * _envolvente(receta["A"].get(s, receta["A"]["otros"]), fraccion)
+        parte_a += tramo_a[s] * ganancia_a * _envolvente(receta["A"].get(s, receta["A"]["otros"]), fraccion)
         mezcla += tramo_b[s] * _envolvente(receta["B"].get(s, receta["B"]["otros"]), fraccion)
+    # --- igualar el color del sonido: graves, medios y agudos de A se llevan (en 2 beats) al
+    #     balance con que suena B, como un DJ con las perillas del ecualizador: durante el cambio
+    #     las dos suenan con la energía y las frecuencias de la canción que entra ---
+    parte_a, bandas = _igualar_bandas(parte_a, total_a[:mitad], total_b[mitad:], fraccion, BEATS)
+    plan["igualar_bandas"] = bandas
+    mezcla += parte_a
 
     if "eco" in receta:  # el último beat de A antes del corte se repite, cada vez más bajo
         corte = int(np.interp(receta["eco"], np.linspace(0, 1, BEATS + 1), beats_a))

@@ -111,6 +111,9 @@ class SesionDJ:
         self._tiempo_preparar = 70.0  # segundos que tarda una mezcla sin nada anticipado (se mide)
         self._anticipando = False
         self._cache_recos = (None, None)   # (clave, lista): las recomendaciones cambian poco
+        self._cache_envolventes = {}       # (ruta, desde, hasta) -> energía por pista cada 0,5 s
+        self._frases_disponibles = []
+        self._sufijo_rapida = lambda t: ""
         self._ya = None                    # tramo de B puesto por «Mezclar ya» (el bucle lo adopta)
         self._energia_actual = (None, None)  # (id del tramo, RMS cada 0,5 s): para los puntos de cambio
         self.salida_publico = None      # id de la salida de audio para el público (None = la del sistema)
@@ -674,6 +677,7 @@ class SesionDJ:
                     entrada["analisis"], entrada["audio"] = analisis, audio  # los dos juntos, ya listos
                 inicio = entrada["analisis"]["inicio_s"]
                 separar(ruta, entrada["audio"], inicio - 2.0, inicio + largo_max + 6.0)
+                self._envolventes(ruta)  # listo de antemano: elegirla no espera este cálculo
             self._al_evento("recomendaciones", "listo")
             # 3) la canción actual, separada de corrido y por delante de lo que suena: así cualquier
             #    punto de cambio futuro ya tiene hecho lo lento. Tramos de 30 s que se empalman con
@@ -709,6 +713,7 @@ class SesionDJ:
                         unidas[k] = np.concatenate([viejas[k][:-solapa], cola, pistas[k][solapa:]])
                     region = (r0, hasta, unidas)
                 entrada["regiones"] = [region]
+                self._envolventes(ruta_a)
                 # la letra de este tramo (Whisper sobre la voz ya separada): dónde termina cada verso
                 if dj_letra.disponible() and sigue():
                     nuevo_desde = max(desde, int(self._letra_hasta.get(ruta_a, 0.0) * SR))
@@ -730,7 +735,117 @@ class SesionDJ:
         segundo de la canción que suena). La mezcla se rehace con eso mientras suena la actual."""
         self._pedido = {k: v for k, v in (("indice", indice), ("entrar_s", entrar_s)) if v is not None}
 
-    def puntos_de_cambio(self):
+    def _envolventes(self, ruta):
+        """Energía cada 0,5 s de cada pista de lo ya separado de una canción: (inicio_s, {pista: rms}).
+        Se calcula una vez por tramo separado (no en cada refresco de la pantalla)."""
+        entrada = self._anticipado.get(ruta) or {}
+        regiones = entrada.get("regiones") or []
+        if not regiones:
+            return None
+        r0, r1, pistas = regiones[0]
+        clave = (ruta, r0, r1)
+        guardada = self._cache_envolventes.get(clave)
+        if guardada is None:
+            paso = SR // 2
+            env = {}
+            for k, v in pistas.items():
+                n = len(v) // paso
+                if n:
+                    env[k] = np.sqrt(np.square(v[:n * paso], dtype=np.float32).mean(axis=1).reshape(n, paso).mean(axis=1))
+            guardada = (r0 / SR, env)
+            self._cache_envolventes = {kk: vv for kk, vv in self._cache_envolventes.items() if kk[0] != ruta}
+            self._cache_envolventes[clave] = guardada
+        return guardada
+
+    @staticmethod
+    def _fracciones_en(env, desde_s, hasta_s):
+        """Qué parte del sonido es voz y batería entre dos segundos (None si no está separado)."""
+        if env is None:
+            return None
+        inicio, pistas = env
+        a, b = int((desde_s - inicio) * 2), int((hasta_s - inicio) * 2)
+        if a < 0 or not pistas or b > len(next(iter(pistas.values()))) or b <= a:
+            return None
+        energia = {k: float(np.square(v[a:b]).mean()) for k, v in pistas.items()}
+        total = sum(energia.values()) + 1e-12
+        return {"voz": energia.get("voz", 0) / total, "bateria": energia.get("bateria", 0) / total,
+                "rms": float(np.sqrt(total))}
+
+    def _como_entra(self, indice_b):
+        """Cómo empieza la canción B: si entra cantando, con batería, y con qué intensidad."""
+        c = self.biblioteca[indice_b]
+        env = self._envolventes(c["ruta"])
+        analisis = (self._anticipado.get(c["ruta"]) or {}).get("analisis")
+        if env is not None and analisis is not None:
+            inicio = analisis["inicio_s"]
+            f = self._fracciones_en(env, inicio, inicio + 12.0)
+            if f is not None:
+                return f
+        inst = c.get("instrumentos") or {}
+        return {"voz": inst.get("voz", 0.3), "bateria": inst.get("bateria", 0.2), "rms": None}
+
+    def puntos_de_cambio(self, indice_b=None):
+        """Igual que antes, y si se sabe con qué canción B se va a mezclar, marca el momento que
+        más le conviene a ESA canción («recomendado»): si B entra cantando, cuando la voz de A
+        descansa; si B entra con música, mientras A canta (voz continua); si B empieza sin batería,
+        donde la batería de A la sostiene; y con intensidades parecidas."""
+        puntos = self._puntos_de_cambio()
+        if not puntos or indice_b is None or self._actual is None:
+            return puntos
+        try:
+            return self._recomendar_punto(puntos, indice_b)
+        except Exception:  # noqa: BLE001  (si falta algún dato, quedan los puntos de siempre)
+            return puntos
+
+    def _recomendar_punto(self, puntos, indice_b):
+        indice, audio, ana, tramo = self._actual
+        ruta = self.biblioteca[indice]["ruta"]
+        largo = dj_motor.BEATS * 60.0 / ana["bpm"]
+        env_a = self._envolventes(ruta)
+        entrada = self._como_entra(indice_b)
+        letra = self._letra.get(ruta, [])
+        arreglos = dj_letra._arreglos(letra)
+        nombre_b = self.biblioteca[indice_b]["titulo"]
+        candidatos = self._frases_disponibles or [p["segundo"] for p in puntos]
+        mejor, mejor_puntaje, mejores_razones = None, -9.0, []
+        for t in candidatos:
+            a = self._fracciones_en(env_a, t, t + 0.5 * largo)
+            voz_a = a["voz"] if a else dj_letra.cantando(letra, t, t + 0.5 * largo, arreglos=arreglos)
+            bateria_a = a["bateria"] if a else 0.25
+            puntaje, razones = 0.0, []
+            if entrada["voz"] >= 0.2:                       # B entra cantando: que A no esté cantando
+                puntaje += 2.0 * (1.0 - min(1.0, voz_a / 0.4))
+                if voz_a < 0.15:
+                    razones.append("la voz de esta descansa y la nueva entra cantando: no se pisan")
+            else:                                            # B entra con música: A puede seguir cantando
+                puntaje += 1.5 * min(1.0, voz_a / 0.3)
+                if voz_a >= 0.2:
+                    razones.append("esta sigue cantando sobre la intro de la nueva (voz continua)")
+                else:
+                    razones.append("la intro instrumental de la nueva entra limpia")
+            if entrada["bateria"] < 0.12 and bateria_a >= 0.2:
+                puntaje += 1.0
+                razones.append("la batería de esta sostiene la intro de la nueva")
+            if a and entrada.get("rms"):
+                diferencia = abs(np.log((a["rms"] + 1e-9) / (entrada["rms"] + 1e-9)))
+                puntaje += 1.0 - min(1.0, diferencia)
+                if diferencia < 0.35:
+                    razones.append("las dos con intensidad parecida")
+            if letra and dj_letra.fin_de_verso(letra, t + 0.2 * largo, arreglos=arreglos):
+                puntaje += 0.5
+                razones.append("termina un verso")
+            puntaje -= 0.003 * (t - tramo["pos"] / SR)       # a igual puntaje, el más cercano
+            if puntaje > mejor_puntaje:
+                mejor, mejor_puntaje, mejores_razones = t, puntaje, razones
+        if mejor is None:
+            return puntos
+        puntos = [p for p in puntos if abs(p["segundo"] - mejor) > 1.0]
+        puntos.append({"segundo": mejor, "recomendado": True,
+                       "motivo": f"★ recomendado para «{nombre_b}»: " + (", ".join(mejores_razones) or "el más limpio")
+                                 + self._sufijo_rapida(mejor)})
+        return sorted(puntos, key=lambda p: p["segundo"])[:4]
+
+    def _puntos_de_cambio(self):
         """Dónde conviene cambiar en la canción que suena, desde ahora: inicios de frase a los que
         se llega a tiempo de preparar la mezcla. Hasta 3: el más cercano, donde la canción baja de
         intensidad (un respiro: buen lugar para entrar) y el final. [{segundo, motivo}]"""
@@ -738,7 +853,9 @@ class SesionDJ:
             return []
         indice, audio, ana, tramo = self._actual
         ahora = tramo["pos"] / SR
-        lento = (self._tiempo_preparar + 10.0) if self.equipo.get("separar_con_ia", True) else 15.0
+        # se ofrecen desde 25 s adelante: si no alcanza el tiempo de separar con la IA, ese punto
+        # se mezcla rápido por ecualizador (ver _preparar_siguiente), nunca al final
+        lento = 25.0
         regiones = self._anticipado.get(self.biblioteca[indice]["ruta"], {}).get("regiones") or []
         beats, fase = ana["beats"], ana["fase"]
         largo = dj_motor.BEATS * 60.0 / ana["bpm"]
@@ -768,6 +885,7 @@ class SesionDJ:
             return dj_letra.cantando(letra, a, b, arreglos=arreglos) > 0.35 and fin is None, fin
 
         frases = [t for t in frases if not (sobre_la_letra(t) or (False,))[0]]
+        self._frases_disponibles = frases[:24]  # para recomendar el punto según la canción elegida
         if not frases:
             return []
 
@@ -788,7 +906,14 @@ class SesionDJ:
             k = int(t * 2)
             return float(rms[k:k + ventana].mean()) if k < len(rms) else 1e-9
         media = float(np.median([energia(t) for t in frases]))
-        puntos = [{"segundo": frases[0], "motivo": "el más cercano (inicio de frase)" + detalle(frases[0])}]
+        def rapida(t):  # ese tramo aún no está separado y no da el tiempo: mezcla por ecualizador
+            a, b = int((t - 2.0) * SR), int((t + 2.0 * largo + 3.0) * SR)
+            lista = any(r0 <= a and b <= r1 for r0, r1, _ in regiones)
+            falta = t - ahora
+            return "" if lista or falta > self._tiempo_preparar + 5.0 else " · mezcla rápida (sin separar)"
+
+        self._sufijo_rapida = rapida
+        puntos = [{"segundo": frases[0], "motivo": "el más cercano (inicio de frase)" + detalle(frases[0]) + rapida(frases[0])}]
         respiro = min(frases[1:-1] or frases, key=energia)
         if respiro != frases[0] and energia(respiro) < 0.8 * media:
             puntos.append({"segundo": respiro,

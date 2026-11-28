@@ -350,6 +350,13 @@ class PestanaDJ(ttk.Frame):
         self.etiqueta_siguiente.config(text=c["titulo"])
         self._recos_mostradas = None  # se redibuja ya, con la elegida marcada
         self._actualizar_copiloto()
+        recomendado = next((p for p in self.sesion.puntos_de_cambio(indice) if p.get("recomendado")), None)
+        if recomendado:
+            self.etiqueta_voto.config(text=f"★ Con «{c['titulo']}» conviene cambiar en {_tiempo(recomendado['segundo'])}: "
+                                           f"{recomendado['motivo'].split(': ', 1)[-1]}. Un clic en ese punto para usarlo.")
+        elif self.sesion.activa:
+            self.etiqueta_voto.config(text=f"«{c['titulo']}» entra al final de esta canción · "
+                                           "para cambiar ahora, ⏭ Mezclar ya.")
 
     def _cambiar_en(self, segundo):
         self.sesion.pedir(indice=self._elegida, entrar_s=segundo)
@@ -388,7 +395,8 @@ class PestanaDJ(ttk.Frame):
                 razones.pack(fill="x", padx=6, pady=(0, 3))
                 for w in (fila, nombre, razones):
                     w.bind("<Button-1>", lambda e, i=r["indice"]: self._elegir_siguiente(i))
-        puntos = self.sesion.puntos_de_cambio()
+        destino = self._elegida if self._elegida is not None else (recos[0]["indice"] if recos else None)
+        puntos = self.sesion.puntos_de_cambio(destino)
         clave_p = [(int(p["segundo"]), p["motivo"]) for p in puntos]
         if clave_p != self._puntos_mostrados:
             self._puntos_mostrados = clave_p
@@ -398,19 +406,23 @@ class PestanaDJ(ttk.Frame):
                 tk.Label(self.marco_puntos, text="Ya no hay tiempo de preparar otro punto: cambia al final.",
                          bg=tema.FONDO, fg=tema.TEXTO_SUAVE, anchor="w").pack(fill="x")
             for p in puntos:
-                fila = tk.Frame(self.marco_puntos, bg=tema.PANEL_2, cursor="hand2")
+                fondo = tema.AZUL if p.get("recomendado") else tema.PANEL_2
+                fila = tk.Frame(self.marco_puntos, bg=fondo, cursor="hand2")
                 fila.pack(fill="x", pady=1)
-                hora = tk.Label(fila, text=_tiempo(p["segundo"]), bg=tema.PANEL_2, fg=tema.AZUL, width=6,
+                hora = tk.Label(fila, text=_tiempo(p["segundo"]), bg=fondo,
+                                fg=tema.FONDO if p.get("recomendado") else tema.AZUL, width=6,
                                 anchor="w", font=("Consolas", 10, "bold"))
                 hora.pack(side="left", padx=(6, 2), pady=3)
-                motivo = tk.Label(fila, text=p["motivo"], bg=tema.PANEL_2, fg=tema.TEXTO, anchor="w",
-                                  justify="left", wraplength=360, font=("TkDefaultFont", 8))
+                motivo = tk.Label(fila, text=p["motivo"], bg=fondo,
+                                  fg=tema.FONDO if p.get("recomendado") else tema.TEXTO, anchor="w",
+                                  justify="left", wraplength=360,
+                                  font=("TkDefaultFont", 8, "bold" if p.get("recomendado") else "normal"))
                 motivo.pack(side="left", fill="x", expand=True, pady=3)
                 for w in (fila, hora, motivo):
                     w.bind("<Button-1>", lambda e, s=p["segundo"]: self._cambiar_en(s))
                     w.bind("<Enter>", lambda e, f=fila: [x.config(bg=tema.AZUL_OSCURO if hasattr(tema, "AZUL_OSCURO") else tema.PANEL)
                                                          for x in [f] + f.winfo_children()])
-                    w.bind("<Leave>", lambda e, f=fila: [x.config(bg=tema.PANEL_2) for x in [f] + f.winfo_children()])
+                    w.bind("<Leave>", lambda e, f=fila, c=fondo: [x.config(bg=c) for x in [f] + f.winfo_children()])
 
     # ---------- biblioteca ----------
 
