@@ -19,6 +19,7 @@ import separador
 from dj_analisis import SR
 
 BEATS = 32                    # largo de la transición: 8 compases
+BEATS_CORTO = 16              # transición corta cuando el ritmo no calza seguro: 4 compases
 MAX_DIFERENCIA_TEMPO = 0.06   # hasta ±6 % se igualan los tempos; más que eso, corte limpio con eco
 NOTA_SEGURA = 1.4             # nota del juez desde la que el ritmo calza seguro (para encimar canciones completas)
 NOTA_MINIMA = 1.2             # por debajo, ni se sincroniza: corte limpio
@@ -142,7 +143,7 @@ def afinar(audio_a, ana_a, audio_b, ana_b, salir_s=None):
 
 
 def planear(ana_a, ana_b, rng, pesos=None, beats=BEATS, salir_s=None, entrar_s=None, al_compas=False,
-            sincronizar=True):
+            sincronizar=True, nota=None):
     """Decide dónde y cómo mezclar. Devuelve un plan (dict) o lanza ErrorMezcla si no hay lugar.
     beats: largo de la transición. salir_s: segundo de A donde debe terminar la mezcla (estilo
     aprendido de un DJ que cambia rápido); por defecto, cerca del final de la canción."""
@@ -151,6 +152,10 @@ def planear(ana_a, ana_b, rng, pesos=None, beats=BEATS, salir_s=None, entrar_s=N
     sincronizada = diferencia <= MAX_DIFERENCIA_TEMPO and sincronizar
     if not sincronizada:
         paso_a = paso_b = 1
+    elif nota is not None and nota < NOTA_SEGURA:
+        # el ritmo calza, pero no seguro: las grillas se van corriendo con los compases, así que
+        # la mezcla dura poco (4 compases) para que no alcance a desfasarse
+        beats = min(beats, BEATS_CORTO)
     # A: la mezcla termina ~1 s antes de que se acabe la música, y empieza al inicio de una
     # frase (cada 16 beats desde un "uno"); si no cabe, al menos en un "uno" de compás
     limite = ana_a["fin_s"] - 1.0 if salir_s is None else min(salir_s, ana_a["fin_s"] - 1.0)
@@ -374,6 +379,39 @@ def _puente_de_instrumento(tramo_a, tramo_b, beats_rel, beats):
     receta_a[instrumento] = _corte(0.5)     # el de A sigue hasta la mitad...
     receta_b[instrumento] = _entra(0.5)     # ...y en ese «uno» lo toma el de B
     return {"nombre": f"Puente de {NOMBRE_INSTRUMENTO[instrumento]}", "A": receta_a, "B": receta_b}
+
+
+GRILLA_MINIMA = 1.1           # golpes sobre la grilla contra fuera de ella, en el tramo que se mezcla
+
+
+def calce_de_grilla(audio, beats):
+    """Qué tanto los golpes del audio caen sobre los beats dados (segundos), contra corrimientos
+    de la grilla: 1 = al azar, >1.5 bien medida. Si la grilla de una canción no calza con su propia
+    música justo donde se mezcla, sincronizarla deja todo fuera de ritmo."""
+    import dj_analisis
+    from scipy.signal import resample_poly
+
+    if len(beats) < 4:
+        return 0.0
+    desde = max(0, int((beats[0] - 0.5) * SR))
+    hasta = min(len(audio), int((beats[-1] + 0.5) * SR))
+    mono = resample_poly(audio[desde:hasta].mean(axis=1), 1, SR // dj_analisis.SR_ANALISIS).astype(np.float32)
+    curva = dj_analisis._curva_golpes(mono)
+    fps = dj_analisis.SR_ANALISIS / dj_analisis._HOP_GOLPES
+    rel = (np.asarray(beats) - desde / SR) * fps
+    x = np.arange(len(curva))
+    periodo = float(np.median(np.diff(rel)))
+    en = np.interp(rel, x, curva).mean()
+    fuera = [np.interp(rel + f * periodo, x, curva).mean() for f in np.linspace(0.1, 0.9, 9)]
+    return float(en / (np.mean(fuera) + 1e-12))
+
+
+def grillas_confiables(audio_a, ana_a, audio_b, ana_b, plan):
+    """Mide las dos grillas en el tramo que de verdad se mezcla. Devuelve (calce_a, calce_b)."""
+    pa, pb, n = plan.get("paso_a", 1), plan.get("paso_b", 1), plan["beats"]
+    ba = ana_a["beats"][plan["i0"]:plan["i0"] + n * pa + 1]
+    bb = ana_b["beats"][plan["j0"]:plan["j0"] + n * pb + 1]
+    return calce_de_grilla(audio_a, ba), calce_de_grilla(audio_b, bb)
 
 
 def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):

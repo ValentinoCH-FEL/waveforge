@@ -841,6 +841,11 @@ class SesionDJ:
                 mejor, mejor_puntaje, mejores_razones = t, puntaje, razones
         if mejor is None:
             return puntos
+        _pa, _pb, diferencia = dj_motor.relacion_tempo(ana["bpm"], self.biblioteca[indice_b]["bpm"])
+        if diferencia > dj_motor.MAX_DIFERENCIA_TEMPO:
+            # los tempos no calzan: no se encima nada, se corta con eco (no prometer voz continua)
+            mejores_razones = [r for r in mejores_razones if "voz continua" not in r and "sostiene" not in r]
+            mejores_razones.insert(0, "tempos muy distintos: corte limpio con eco")
         puntos = [p for p in puntos if abs(p["segundo"] - mejor) > 1.0]
         puntos.append({"segundo": mejor, "recomendado": True,
                        "motivo": f"★ recomendado para «{nombre_b}»: " + (", ".join(mejores_razones) or "el más limpio")
@@ -979,7 +984,13 @@ class SesionDJ:
                 # si el juez no está seguro de que el ritmo calce, no se sincroniza: corte limpio
                 plan = dj_motor.planear(fin_a, ini_b, self._rng, pesos, beats=beats, salir_s=salir_s,
                                         entrar_s=entrar_s,
-                                        sincronizar=nota_juez is None or nota_juez >= dj_motor.NOTA_MINIMA)
+                                        sincronizar=nota_juez is None or nota_juez >= dj_motor.NOTA_MINIMA,
+                                        nota=nota_juez)
+                if plan["sincronizada"] and min(dj_motor.grillas_confiables(
+                        audio_a, fin_a, audio_b, ini_b, plan)) < dj_motor.GRILLA_MINIMA:
+                    # el ritmo medido no calza con la música justo donde se mezcla: corte limpio
+                    plan = dj_motor.planear(fin_a, ini_b, self._rng, pesos, beats=beats, salir_s=salir_s,
+                                            entrar_s=entrar_s, sincronizar=False)
                 plan["nota_juez"] = nota_juez
                 plan["ligero"] = ligero
                 plan["regiones_a"] = self._anticipado.get(self.biblioteca[indice]["ruta"], {}).get("regiones")
@@ -1120,7 +1131,10 @@ class SesionDJ:
         entrar = tramo_a["pos"] / SR + 1.5  # lo que tarda en armarse: entra en el compás siguiente
         plan = dj_motor.planear(la, lb, self._rng, {"sin_bateria": 0, "voz_sobre_ritmo": 0, "eco": 0.2},
                                 entrar_s=entrar, al_compas=True,
-                                sincronizar=_nota is None or _nota >= dj_motor.NOTA_MINIMA)
+                                sincronizar=_nota is None or _nota >= dj_motor.NOTA_MINIMA, nota=_nota)
+        if plan["sincronizada"] and min(dj_motor.grillas_confiables(audio_a, la, audio_b, lb, plan))                 < dj_motor.GRILLA_MINIMA:
+            plan = dj_motor.planear(la, lb, self._rng, {"eco": 0.2}, entrar_s=entrar, al_compas=True,
+                                    sincronizar=False)
         plan["nota_juez"] = _nota
         regiones_a = self._anticipado.get(self.biblioteca[indice_a]["ruta"], {}).get("regiones")
         regiones_b = self._anticipado.get(self.biblioteca[indice_b]["ruta"], {}).get("regiones")
