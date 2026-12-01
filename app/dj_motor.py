@@ -87,6 +87,13 @@ RECETAS = {
         "A": {s: _corte(.5) for s in STEMS},
         "B": {s: _entra(.5) for s in STEMS},
     },
+    # el ritmo cambia de golpe en el «uno» (si A está cantando, preparar() deja su voz encima
+    # hasta que B cante: ver _voz_continua)
+    "cambio_al_uno": {
+        "nombre": "Cambio en el uno",
+        "A": {s: _corte(0.0) for s in STEMS},
+        "B": {s: _sube(0.0, _E) for s in STEMS},
+    },
     # sin igualar tempos (canciones de velocidades muy distintas): A se va con eco y B entra de golpe
     "eco_libre": {
         "nombre": "Corte con eco (tempos distintos)",
@@ -224,7 +231,7 @@ def separar_ligero(audio):
 
 
 # Sin pistas de voz ni batería, solo tienen sentido las recetas que juegan con el bajo y el resto.
-RECETAS_LIGERAS = ("mezcla_larga", "cambio_de_bajo", "eco", "corte_directo")
+RECETAS_LIGERAS = ("mezcla_larga", "cambio_de_bajo", "eco", "corte_directo", "cambio_al_uno")
 
 
 def separar_tramo(audio, ligero=False):
@@ -358,18 +365,19 @@ def _voz_continua(tramo_a, tramo_b, beats_rel, beats):
     va = _energia_por_beat(tramo_a["voz"], beats_rel)
     if fa["voz"][:8].mean() < 0.2 or va[:8].mean() < 1e-3:
         return None                                       # A no está cantando: no hace falta
-    # dónde empieza a cantar B (primer compás con voz de verdad)
-    canta_b = next((k for k in range(4, beats - 3, 4) if fb["voz"][k:k + 4].mean() > 0.15), beats - 4)
+    if fb["voz"][:4].mean() > 0.15:
+        return None                                       # B empieza cantando: va un cambio rápido
+    # dónde empieza a cantar B (primer compás con voz de verdad); si no canta en la ventana, al final
+    canta_b = next((k for k in range(4, beats - 3, 4) if fb["voz"][k:k + 4].mean() > 0.15), beats)
     # el respiro de A: entre 2 compases antes y el momento en que canta B, el compás con menos voz
-    opciones = [k for k in range(max(4, canta_b - 8), canta_b + 1, 4)]
-    corte = min(opciones, key=lambda k: va[k:k + 4].mean() if k + 4 <= len(va) else 9.0)
-    f_corte = corte / beats
-    # Las dos suenan completas y al mismo volumen (ver «igualar volumen» en preparar); en el
-    # compás del cambio, A se corta de golpe (1 beat) y sigue B sola. El bajo de B entra justo
-    # ahí: dos bajos juntos retumban y se pierde el ritmo.
-    receta_a = {s: _corte(f_corte) for s in STEMS}
+    # el cambio es FIJO: justo en el compás donde canta B (los edits de DJ están hechos así)
+    f_corte = min(canta_b, beats) / beats
+    # Desde el «uno» del cambio el ritmo ya es el de B (batería, bajo y melodía de A salen en un
+    # beat y entran los de B): A solo pone la voz, a la misma intensidad. En el compás donde B
+    # canta, la voz de A se corta de golpe y sigue B sola: nunca dos voces ni dos ritmos.
+    receta_a = {s: _corte(0.0) for s in STEMS}
+    receta_a["voz"] = _corte(f_corte)
     receta_b = {s: _sube(0.0, _E) for s in STEMS}
-    receta_b["bajo"] = _entra(f_corte)
     receta_b["voz"] = _entra(f_corte)
     return {"nombre": "Voz continua (canta sobre el ritmo nuevo)", "A": receta_a, "B": receta_b,
             "corte_voz": f_corte}
@@ -478,11 +486,14 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
     nota = plan.get("nota_juez")
     seguro = nota is None or nota >= NOTA_SEGURA   # sin juez (modo sin modelo) se confía en la grilla
     forzada = plan.get("forzada")  # la eligió la versión del archivo (IO, Acapella...): se respeta
-    if plan["sincronizada"] and not ligero and seguro and not forzada:
+    # B entra solo con ritmo (IO, Intro): aunque la versión pida otra receta, si A está cantando
+    # su voz sigue sobre el ritmo de B hasta que B canta (lo que hace un DJ con estos edits)
+    if plan["sincronizada"] and not ligero and seguro and (not forzada or plan.get("permite_voz_continua")):
         voz_continua = _voz_continua(tramo_a, tramo_b, beats_a, BEATS)
     if voz_continua is not None:
         receta, plan["receta"] = voz_continua, "voz_continua"
         RECETAS["voz_continua"]["nombre"] = voz_continua["nombre"]
+        plan["corte_voz"] = voz_continua["corte_voz"]   # en qué parte de la transición cambia la voz
     # --- puente de batería: si B empieza sin batería (guitarra, piano), la de A marca el ritmo ---
     elif plan["sincronizada"] and not ligero and not forzada:
         puente = _puente_de_bateria(tramo_a, tramo_b, beats_a, BEATS)
@@ -516,7 +527,10 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
     # --- igualar el color del sonido: graves, medios y agudos de A se llevan (en 2 beats) al
     #     balance con que suena B, como un DJ con las perillas del ecualizador: durante el cambio
     #     las dos suenan con la energía y las frecuencias de la canción que entra ---
-    parte_a, bandas = _igualar_bandas(parte_a, total_a[:mitad], total_b[mitad:], fraccion, BEATS)
+    if plan.get("edit"):   # los edits de DJ ya vienen masterizados para mezclarse: no se ecualizan
+        bandas = None
+    else:
+        parte_a, bandas = _igualar_bandas(parte_a, total_a[:mitad], total_b[mitad:], fraccion, BEATS)
     plan["igualar_bandas"] = bandas
     mezcla += parte_a
 

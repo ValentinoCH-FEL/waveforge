@@ -232,6 +232,8 @@ def receta_para(a, b, a_mitad=False):
     if a_mitad and es_edit:
         if entrada == "voz":
             return "entrada_acapella", 16, "a mitad de canción: la acapella de la nueva entra sobre este ritmo"
+        if entrada == "ritmo":
+            return "cambio_al_uno", 64, "a mitad: el ritmo cambia en el uno (y si esta canta, sigue hasta que la nueva cante)"
         return "corte_directo", 8, "a mitad de canción: cambio de frente, en el compás"
     if entrada == "voz":
         return "entrada_acapella", None, "la acapella de la nueva canta sobre el ritmo de esta"
@@ -240,7 +242,8 @@ def receta_para(a, b, a_mitad=False):
     if entrada == "ritmo" and salida_a == "ritmo":
         return "mezcla_larga", 64, "IO con IO: mezcla larga de 16 compases"
     if entrada == "ritmo":
-        return "mezcla_larga", None, "la intro de la nueva es solo ritmo: mezcla larga"
+        # 16 compases: alcanza a llegar a donde la nueva canta (ahí es el cambio fijo)
+        return "mezcla_larga", 64, "la nueva entra solo con ritmo (el cambio fijo es donde la nueva canta)"
     if entrada in ("coro", "hype"):
         return "eco", 16, "entra directo al coro: corte con eco en el final de frase"
     return None, None, None

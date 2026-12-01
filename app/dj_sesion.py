@@ -370,6 +370,9 @@ class SesionDJ:
         if ligero and receta not in dj_motor.RECETAS_LIGERAS:
             return
         plan["receta"], plan["forzada"], plan["motivo_version"] = receta, True, motivo
+        plan["edit"] = True
+        # la nueva entra solo con ritmo: si esta está cantando, su voz sigue hasta que la nueva cante
+        plan["permite_voz_continua"] = receta in ("mezcla_larga", "cambio_al_uno")
 
     def _libres(self, actual):
         """Qué canciones pueden sonar todavía: ninguna versión de una canción que ya sonó (ni de
