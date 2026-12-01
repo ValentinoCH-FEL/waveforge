@@ -297,6 +297,14 @@ class PestanaDJ(ttk.Frame):
             side="right", padx=(4, 10))
         BotonAnimado(barra, "📂  Cambiar música…", self._elegir_carpeta, alto=26, estilo="suave",
                      ayuda="Otra carpeta de tu PC u otro USB").pack(side="right")
+        BotonAnimado(barra, "↻", self._refrescar_salidas, alto=26, ancho=30, estilo="suave",
+                     ayuda="Buscar parlantes de nuevo (por ejemplo, uno Bluetooth que acabas de conectar)").pack(
+            side="right")
+        self.var_salida = tk.StringVar()
+        self.combo_salida = ttk.Combobox(barra, textvariable=self.var_salida, state="readonly", width=26)
+        self.combo_salida.pack(side="right", padx=(4, 2))
+        self.combo_salida.bind("<<ComboboxSelected>>", lambda e: self._salida_elegida())
+        _etiqueta(barra, "🔊 Salida", tema.TEXTO_SUAVE, 8, fondo=NEGRO).pack(side="right", padx=(8, 0))
         self.reloj = _etiqueta(barra, "", tema.TEXTO, 11, "bold", fondo=NEGRO, fuente="Consolas")
         self.reloj.pack(side="right", padx=12)
         self.cpu = _etiqueta(barra, "", tema.TEXTO_SUAVE, 9, fondo=NEGRO, fuente="Consolas")
@@ -454,6 +462,7 @@ class PestanaDJ(ttk.Frame):
         self._orden = ("titulo", False)
 
         self._construir_ventana_opciones()
+        self._llenar_salidas()
         self._mostrar_plan()
 
     def _construir_ventana_opciones(self):
@@ -504,6 +513,39 @@ class PestanaDJ(ttk.Frame):
         guardados = dj_aprender.cargar_todos()
         self._mostrar_perfil(guardados[0] if guardados else None)
 
+    # ---------- salida de audio (parlantes, Bluetooth) ----------
+
+    def _llenar_salidas(self):
+        self._salidas = [(None, "La del sistema")] + dj_sesion.salidas_de_audio()
+        nombres = [n for _, n in self._salidas]
+        self.combo_salida.config(values=nombres)
+        actual = next((n for i, n in self._salidas if i == self.sesion.salida_publico), nombres[0])
+        self.var_salida.set(actual)
+        self.var_publico.set(actual)
+
+    def _refrescar_salidas(self):
+        if self.sesion.activa:
+            # buscar dispositivos reinicia el audio: con música sonando se usa la lista que hay
+            self.etiqueta_voto.config(text="Para buscar parlantes nuevos, detén la música un momento (■) y toca ↻.")
+            return
+        dj_sesion.salidas_de_audio(refrescar=True)
+        self._llenar_salidas()
+        self.etiqueta_voto.config(text=f"Salidas encontradas: {len(self._salidas) - 1}. Si es Bluetooth, "
+                                       "primero conéctalo en Windows (Configuración → Bluetooth).")
+
+    def _salida_elegida(self):
+        por_nombre = {n: i for i, n in self._salidas}
+        dispositivo = por_nombre.get(self.var_salida.get())
+        self.var_publico.set(self.var_salida.get())
+        error = self.sesion.cambiar_salida(dispositivo)
+        if error:
+            self.etiqueta_voto.config(text=f"No se pudo usar «{self.var_salida.get()}»: {error}. Sigue por la anterior.")
+            self._llenar_salidas()
+        else:
+            self.etiqueta_voto.config(text=f"🔊 Sonando por «{self.var_salida.get()}»"
+                                           + (" (Bluetooth: puede tener un poco de demora)"
+                                              if "bt" in self.var_salida.get().lower() or "bluetooth" in self.var_salida.get().lower() else ""))
+
     def _elegir_salidas(self):
         por_nombre = {n: i for i, n in self._salidas}
         publico = por_nombre.get(self.var_publico.get())
@@ -513,9 +555,10 @@ class PestanaDJ(ttk.Frame):
             self.var_auriculares.set("Sin pre-escucha")
             auriculares = None
         cambio_publico = publico != self.sesion.salida_publico
-        self.sesion.salida_publico, self.sesion.salida_auriculares = publico, auriculares
-        if cambio_publico and self.sesion.activa:
-            self.etiqueta_voto.config(text="La salida del público cambia la próxima vez que empieces.")
+        self.sesion.salida_auriculares = auriculares
+        if cambio_publico:
+            self.var_salida.set(self.var_publico.get())
+            self._salida_elegida()
 
     def _preescuchar(self):
         if self.sesion.salida_auriculares is None:
@@ -1177,6 +1220,11 @@ class PestanaDJ(ttk.Frame):
             self._mostrar_preparacion()
             self._intentar_fiesta()
             self.reloj.config(text=time.strftime("%H:%M:%S"))
+            if self.sesion.activa and not self.sesion.salida_viva():
+                # el parlante (Bluetooth) se desconectó: la música sigue por la salida del sistema
+                self.sesion.cambiar_salida(None)
+                self._llenar_salidas()
+                self.etiqueta_voto.config(text="⚠ Se perdió el parlante: sigue sonando por la salida del sistema.")
             try:
                 import psutil
                 self.cpu.config(text=f"CPU {psutil.cpu_percent():.0f} %")
