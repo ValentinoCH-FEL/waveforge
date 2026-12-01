@@ -743,8 +743,19 @@ class PestanaDJ(ttk.Frame):
         c = self.sesion.biblioteca[indice]
         self.etiqueta_voto.config(text=f"Preparando la mezcla con «{c['titulo']}»…")
         self._recos_mostradas = None  # se redibuja ya, con la elegida marcada
+        self._copiloto_listo = None
+        self._aviso_punto = indice    # el ★ recomendado se anuncia cuando el copiloto lo calcule
         self._actualizar_copiloto()
-        recomendado = next((p for p in self.sesion.puntos_de_cambio(indice) if p.get("recomendado")), None)
+
+    def _anunciar_punto(self):
+        """Cuando el copiloto termina de calcular para la canción elegida: dónde conviene cambiar."""
+        indice = getattr(self, "_aviso_punto", None)
+        listo = getattr(self, "_copiloto_listo", None)
+        if indice is None or listo is None or listo[0] != indice:
+            return
+        self._aviso_punto = None
+        c = self.sesion.biblioteca[indice]
+        recomendado = next((p for p in listo[2] if p.get("recomendado")), None)
         if recomendado:
             self.etiqueta_voto.config(text=f"★ Con «{c['titulo']}» conviene cambiar en {_tiempo(recomendado['segundo'])}: "
                                            f"{recomendado['motivo'].split(': ', 1)[-1]}. Clic en ★ para usarlo.")
@@ -765,13 +776,40 @@ class PestanaDJ(ttk.Frame):
         self._recos_mostradas = self._puntos_mostrados = None
         self._elegida = None
         self._puntos_actuales = []
+        self._copiloto_listo = None
 
     def _actualizar_copiloto(self):
+        """Pide al copiloto sus recomendaciones y puntos EN OTRO HILO (calcular los puntos puede
+        tardar más de medio segundo: frecuencias, energía, letra) y dibuja lo último que calculó."""
         if not self.sesion.activa:
             if self._recos_mostradas is not None:
                 self._limpiar_copiloto()
             return
-        recos = self.sesion.recomendar(6)
+        apurado = getattr(self, "_copiloto_listo", None) is None   # recién elegida: ya mismo
+        if not getattr(self, "_calculando", False) and (apurado or time.time() - getattr(self, "_ultimo_calculo", 0) > 2.0):
+            self._calculando = True
+            self._ultimo_calculo = time.time()
+            elegida = self._elegida
+
+            def calcular():
+                try:
+                    recos = self.sesion.recomendar(6)
+                    destino = elegida if elegida is not None else (recos[0]["indice"] if recos else None)
+                    self._copiloto_listo = (elegida, recos, self.sesion.puntos_de_cambio(destino))
+                except Exception:  # noqa: BLE001
+                    pass
+                finally:
+                    self._calculando = False
+            threading.Thread(target=calcular, daemon=True).start()
+        listo = getattr(self, "_copiloto_listo", None)
+        if listo is None:
+            return
+        elegida_calculo, recos, puntos = listo
+        if elegida_calculo != self._elegida:
+            return   # se calculó para otra elección: llega la nueva en el próximo refresco
+        self._mostrar_copiloto(recos, puntos)
+
+    def _mostrar_copiloto(self, recos, puntos):
         clave = [(r["indice"], tuple(r["razones"])) for r in recos] + [self._elegida]
         if clave != self._recos_mostradas:
             self._recos_mostradas = clave
@@ -795,8 +833,6 @@ class PestanaDJ(ttk.Frame):
                 razones.pack(fill="x", padx=6, pady=(0, 3))
                 for w in (fila, nombre, sub, razones):
                     w.bind("<Button-1>", lambda e, i=r["indice"]: self._elegir_siguiente(i))
-        destino = self._elegida if self._elegida is not None else (recos[0]["indice"] if recos else None)
-        puntos = self.sesion.puntos_de_cambio(destino)
         self._puntos_actuales = puntos
         clave_p = [(int(p["segundo"]), p["motivo"]) for p in puntos]
         if clave_p != self._puntos_mostrados:
@@ -1230,8 +1266,9 @@ class PestanaDJ(ttk.Frame):
                 self.cpu.config(text=f"CPU {psutil.cpu_percent():.0f} %")
             except Exception:  # noqa: BLE001
                 pass
-        if self._cuadros % 20 == 5:  # cada 2 s: recomendaciones y puntos de cambio al día
+        if self._cuadros % 5 == 3:  # cada 0,5 s: dibuja lo que el copiloto ya calculó (en otro hilo)
             self._actualizar_copiloto()
+            self._anunciar_punto()
         if self._cuadros % 30 == 1:  # cada 3 s: ¿se conectó o se sacó un USB?
             self._buscar_usb()
         self.after(MS_CUADRO, self._tick)

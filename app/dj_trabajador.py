@@ -38,6 +38,28 @@ def _iniciar_trabajador(hilos):
         torch.set_num_threads(hilos)
     except Exception:  # noqa: BLE001
         pass
+    _vigilar_al_padre()
+
+
+def _vigilar_al_padre():
+    """Si el programa se cierra mal (o lo matan), este proceso no debe quedar vivo ocupando
+    1 GB de memoria con el modelo cargado: cada 3 s revisa que el programa siga y si no, sale."""
+    import threading
+    padre = os.getppid()
+
+    def vigilar():
+        import time
+        while True:
+            time.sleep(3.0)
+            try:
+                import psutil
+                vivo = psutil.pid_exists(padre)
+            except Exception:  # noqa: BLE001
+                vivo = True
+            if not vivo:
+                os._exit(0)
+
+    threading.Thread(target=vigilar, daemon=True).start()
 
 
 def _obtener_pool():

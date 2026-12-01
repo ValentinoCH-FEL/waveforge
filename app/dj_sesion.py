@@ -233,6 +233,12 @@ class SesionDJ:
                 cancion["error"] = str(error)
 
     def _analizar_biblioteca(self, generacion):
+        try:
+            self._analizar_biblioteca_(generacion)
+        except RuntimeError:
+            pass   # el programa se está cerrando: ya no se pueden lanzar procesos nuevos
+
+    def _analizar_biblioteca_(self, generacion):
         """Prepara la música en segundo plano, apenas se conecta el USB: varios procesos a la vez
         (según el equipo del cliente) y primero el género que se eligió, así la fiesta puede
         empezar sin esperar a que esté todo. Mientras se arma una mezcla, cede el procesador."""
