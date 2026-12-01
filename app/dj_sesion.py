@@ -71,6 +71,12 @@ def salidas_de_audio():
         return []
 
 
+def _del_genero(cancion, genero):
+    """El género elegido puede ser uno exacto («Reggaeton · Old school») o una familia entera
+    («Reggaeton»: antiguo, retro, actual, dembow... los edits de DJ están hechos para pasar entre ellos)."""
+    return cancion["genero"] == genero or dj_versiones.familia(cancion["genero"]) == genero.lower()
+
+
 class SesionDJ:
     def __init__(self, al_evento=None):
         """al_evento(tipo, texto) se llama desde hilos de fondo: la interfaz debe pasarlo a su hilo."""
@@ -173,6 +179,8 @@ class SesionDJ:
         primera carpeta. Si se abre directamente la carpeta de un género (sus subcarpetas son
         artistas, con canciones sueltas adentro), el género es la carpeta abierta."""
         base = os.path.basename(os.path.normpath(carpeta)) or None   # E:/ no tiene nombre
+        if base:
+            base = dj_versiones.nombre_de_genero(base, [])   # «📁- Perù - ... - REGGAETON - ACTUAL» → «Reggaeton · Actual»
         if relativa == ".":
             return base
         primera = relativa.split(os.sep)[0]
@@ -236,7 +244,7 @@ class SesionDJ:
                 while self.mensaje.startswith("Preparando") and generacion == self._generacion:
                     time.sleep(0.5)
                 # primero el género elegido (puede cambiar mientras tanto: se mira en cada tanda)
-                pendientes.sort(key=lambda c: c["genero"] != self.genero_prioridad)
+                pendientes.sort(key=lambda c: not (self.genero_prioridad and _del_genero(c, self.genero_prioridad)))
                 tanda = pendientes[:procesos * 2]
                 if pool is None:
                     for cancion in tanda:
@@ -281,7 +289,7 @@ class SesionDJ:
         except Exception:  # noqa: BLE001
             return
         try:
-            faltan.sort(key=lambda c: c["genero"] != self.genero_prioridad)
+            faltan.sort(key=lambda c: not (self.genero_prioridad and _del_genero(c, self.genero_prioridad)))
             for k in range(0, len(faltan), procesos):
                 while self.activa and generacion == self._generacion:
                     time.sleep(1.0)
@@ -314,7 +322,7 @@ class SesionDJ:
         return sum(1 for c in self.biblioteca if c["bpm"] is not None or c["error"] is not None)
 
     def listas_del_genero(self, genero):
-        return sum(1 for c in self.biblioteca if c["bpm"] is not None and (genero is None or c["genero"] == genero))
+        return sum(1 for c in self.biblioteca if c["bpm"] is not None and (genero is None or _del_genero(c, genero)))
 
     def segundos_restantes(self):
         """Estimación de lo que falta para tener todo el USB preparado (None si aún no se sabe)."""
@@ -385,17 +393,18 @@ class SesionDJ:
 
         genero = self._genero_del_plan()
         if genero is not None:
-            del_genero = [i for i in pendientes if self.biblioteca[i]["genero"] == genero]
+            del_genero = [i for i in pendientes if _del_genero(self.biblioteca[i], genero)]
             while not del_genero and self._bloque < len(self.plan) - 1:  # se acabó ese género: al siguiente bloque
                 self._avanzar_bloque()
                 genero = self.plan[self._bloque]["genero"]
-                del_genero = [i for i in pendientes if genero is None or self.biblioteca[i]["genero"] == genero]
+                del_genero = [i for i in pendientes if genero is None or _del_genero(self.biblioteca[i], genero)]
             pendientes = del_genero or pendientes
         if genero is None and genero_actual is not None:
             # Variado: unas canciones seguidas del mismo género y después cambia a otro, para que
             # la sesión tenga tramos con sentido y no salte de género en cada canción.
-            mismo = [i for i in pendientes if self.biblioteca[i]["genero"] == genero_actual]
-            otros = [i for i in pendientes if self.biblioteca[i]["genero"] != genero_actual]
+            fam = dj_versiones.familia(genero_actual)
+            mismo = [i for i in pendientes if dj_versiones.familia(self.biblioteca[i]["genero"]) == fam]
+            otros = [i for i in pendientes if dj_versiones.familia(self.biblioteca[i]["genero"]) != fam]
             if self._racha < self._racha_objetivo and mismo:
                 pendientes = mismo
             elif otros:
@@ -462,6 +471,9 @@ class SesionDJ:
                 if self.preferir_artista:
                     puntaje += 1.0
             extra, razon = dj_versiones.puntaje_de_version(cancion_actual, c)
+            if not dj_motor.compatibles(bpm_actual, c["bpm"]):
+                # con tempos que no calzan no se enciman: la versión ayuda poco (corte con eco igual)
+                extra, razon = min(extra, 0.2 * extra), None
             puntaje += extra                                                            # versión de DJ (IO, Acapella...)
             if razon:
                 razones.insert(0, razon)
@@ -496,7 +508,7 @@ class SesionDJ:
                       if libre(i) and c["error"] is None and c["bpm"] is not None]
         genero = self._genero_del_plan()
         if genero is not None:
-            pendientes = [i for i in pendientes if self.biblioteca[i]["genero"] == genero] or pendientes
+            pendientes = [i for i in pendientes if _del_genero(self.biblioteca[i], genero)] or pendientes
         clave = (indice, len(self._sonadas), genero, self.analizadas())
         if self._cache_recos[0] == clave:
             return self._cache_recos[1][:cuantas]
@@ -572,6 +584,25 @@ class SesionDJ:
             import traceback
             registrar_error("trabajo del DJ", traceback.format_exc())
             self._al_evento("aviso", f"El DJ tuvo un problema: {error}")
+
+    def audio_en_memoria(self, indice):
+        """El audio de una canción si ya está cargado (sonando, en cola o anticipado), para dibujar
+        su onda en la pantalla. None si no está: no se decodifica nada por esto."""
+        if indice is None or indice >= len(self.biblioteca):
+            return None
+        with self._candado:
+            for t in self._tramos:
+                if t["tipo"] == "cancion" and t["indice"] == indice:
+                    return t["audio"]
+        return (self._anticipado.get(self.biblioteca[indice]["ruta"]) or {}).get("audio")
+
+    def generos_por_familia(self):
+        """{familia: {subgénero: cantidad}}: «Reggaeton» → {«Reggaeton · Actual»: 66, ...}."""
+        familias = {}
+        for genero, n in self.generos().items():
+            nombre = genero.split(" · ")[0]
+            familias.setdefault(nombre, {})[genero] = n
+        return familias
 
     def _cargar(self, indice):
         cancion = self.biblioteca[indice]
@@ -848,6 +879,28 @@ class SesionDJ:
         except Exception:  # noqa: BLE001  (si falta algún dato, quedan los puntos de siempre)
             return puntos
 
+    def _bandas(self, audio, desde_s, hasta_s):
+        """Cuánto de graves (<250 Hz), medios (250 Hz–4 kHz) y agudos (>4 kHz) tiene ese tramo,
+        como fracciones. Se guarda: el copiloto lo pide seguido."""
+        clave = (id(audio), round(desde_s, 1), round(hasta_s, 1))
+        cache = self.__dict__.setdefault("_cache_bandas", {})
+        if clave in cache:
+            return cache[clave]
+        a, b = int(max(0.0, desde_s) * SR), int(hasta_s * SR)
+        tramo = audio[a:b]
+        if len(tramo) < SR:
+            return None
+        mono = tramo.mean(axis=1)[::4] if tramo.ndim == 2 else tramo[::4]   # 11 kHz alcanza
+        espectro = np.abs(np.fft.rfft(mono * np.hanning(len(mono)))) ** 2
+        f = np.fft.rfftfreq(len(mono), 4.0 / SR)
+        bandas = np.array([espectro[f < 250].sum(), espectro[(f >= 250) & (f < 4000)].sum(),
+                           espectro[f >= 4000].sum()]) + 1e-12
+        perfil = bandas / bandas.sum()
+        if len(cache) > 400:
+            cache.clear()
+        cache[clave] = perfil
+        return perfil
+
     def _recomendar_punto(self, puntos, indice_b):
         indice, audio, ana, tramo = self._actual
         ruta = self.biblioteca[indice]["ruta"]
@@ -858,9 +911,21 @@ class SesionDJ:
         arreglos = dj_letra._arreglos(letra)
         nombre_b = self.biblioteca[indice_b]["titulo"]
         candidatos = self._frases_disponibles or [p["segundo"] for p in puntos]
+        # frecuencias: cómo suena la intro de B (graves, medios, agudos) contra cada punto de A
+        perfil_b = None
+        audio_b = self.audio_en_memoria(indice_b)
+        if audio_b is not None:
+            ana_b = (self._anticipado.get(self.biblioteca[indice_b]["ruta"]) or {}).get("analisis") or {}
+            inicio_b = ana_b.get("inicio_s", 0.0)
+            perfil_b = self._bandas(audio_b, inicio_b, inicio_b + 12.0)
         mejor, mejor_puntaje, mejores_razones = None, -9.0, []
         for t in candidatos:
             a = self._fracciones_en(env_a, t, t + 0.5 * largo)
+            parecido_bandas = None
+            if perfil_b is not None:
+                perfil_a = self._bandas(audio, t, t + 0.5 * largo)
+                if perfil_a is not None:
+                    parecido_bandas = 1.0 - min(1.0, float(np.abs(np.log(perfil_a / perfil_b)).sum()) / 3.0)
             voz_a = a["voz"] if a else dj_letra.cantando(letra, t, t + 0.5 * largo, arreglos=arreglos)
             bateria_a = a["bateria"] if a else 0.25
             puntaje, razones = 0.0, []
@@ -885,6 +950,13 @@ class SesionDJ:
             if letra and dj_letra.fin_de_verso(letra, t + 0.2 * largo, arreglos=arreglos):
                 puntaje += 0.5
                 razones.append("termina un verso")
+            if any(p.get("break") and abs(p["segundo"] - t) < 1.0 for p in puntos):
+                puntaje += 1.0                               # el Break del edit: hecho para cambiar ahí
+                razones.append("es el Break del edit, hecho para cambiar")
+            if parecido_bandas is not None:
+                puntaje += 1.5 * parecido_bandas             # suenan parecido: el cambio no se nota
+                if parecido_bandas >= 0.7:
+                    razones.append(f"aquí suenan parecido ({100 * parecido_bandas:.0f} % en graves, medios y agudos)")
             puntaje -= 0.003 * (t - tramo["pos"] / SR)       # a igual puntaje, el más cercano
             if puntaje > mejor_puntaje:
                 mejor, mejor_puntaje, mejores_razones = t, puntaje, razones
@@ -971,11 +1043,17 @@ class SesionDJ:
         self._sufijo_rapida = rapida
         puntos = [{"segundo": frases[0], "motivo": "el más cercano (inicio de frase)" + detalle(frases[0]) + rapida(frases[0])}]
         respiro = min(frases[1:-1] or frases, key=energia)
-        if respiro != frases[0] and energia(respiro) < 0.8 * media:
-            puntos.append({"segundo": respiro,
-                           "motivo": "la canción baja de intensidad: buen momento para entrar" + detalle(respiro)})
+        con_break = "break" in (self.biblioteca[indice].get("etiquetas") or ())
+        if respiro != frases[0] and energia(respiro) < (0.9 if con_break else 0.8) * media:
+            # en los edits «Break» la bajada está hecha a propósito para cambiar a mitad de canción
+            puntos.append({"segundo": respiro, "break": con_break,
+                           "motivo": ("el Break del edit: hecho para cambiar a mitad de canción" if con_break else
+                                      "la canción baja de intensidad: buen momento para entrar") + detalle(respiro)})
         if frases[-1] not in (p["segundo"] for p in puntos):
-            puntos.append({"segundo": frases[-1], "motivo": "al final, en su última frase"})
+            salida = self.biblioteca[indice].get("salida")
+            puntos.append({"segundo": frases[-1], "motivo": "al final, en su última frase" + (
+                " (el outro del edit es solo ritmo: mezcla larga)" if salida == "ritmo" else
+                " (termina en acapella: su voz sobre la nueva)" if salida == "voz" else "")})
         return sorted(puntos, key=lambda p: p["segundo"])
 
     def _preparar_siguiente(self, indice, audio_a, ana_a, tramo_a, parar, indice_b=None, entrar_s=None):
@@ -1006,10 +1084,12 @@ class SesionDJ:
                              "sin_bateria": 0.3 + t["graves"] + t["fundido"], "voz_sobre_ritmo": 0.3 + 2 * t["fundido"]}
                     pesos = {r: pesos.get(r, 0.5) * g for r, g in gusto.items()}
                 # las versiones de DJ (IO, Acapella, Coro...) dicen cómo conviene el cambio
+                a_mitad = entrar_s is not None and entrar_s < ana_a["fin_s"] - 40.0
                 por_version, beats_version, motivo_version = dj_versiones.receta_para(
-                    self.biblioteca[indice], cancion_b)
-                if beats_version and not self.estilo:
-                    beats = beats_version
+                    self.biblioteca[indice], cancion_b, a_mitad=a_mitad)
+                bpm_a_lib, bpm_b_lib = self.biblioteca[indice].get("bpm"), cancion_b.get("bpm")
+                if beats_version and not self.estilo and bpm_a_lib and bpm_b_lib                         and dj_motor.compatibles(bpm_a_lib, bpm_b_lib):
+                    beats = beats_version   # el largo que pide el edit, solo si los tempos se pueden igualar
                 if entrar_s is not None:  # el DJ eligió dónde cambiar: el ritmo de A se mide ahí
                     salir_s = entrar_s + 2.0 * beats * 60.0 / ana_a["bpm"] + 3.0
                 # el ritmo se vuelve a medir, fino, justo donde se mezcla (final de A, inicio de B),
@@ -1187,14 +1267,18 @@ class SesionDJ:
         except Exception:  # noqa: BLE001
             la, lb = ana_a, ana_b
         entrar = tramo_a["pos"] / SR + 1.5  # lo que tarda en armarse: entra en el compás siguiente
+        _receta, _beats, _motivo = dj_versiones.receta_para(self.biblioteca[indice_a], self.biblioteca[indice_b],
+                                                             a_mitad=entrar < ana_a["fin_s"] - 40.0)
         plan = dj_motor.planear(la, lb, self._rng, {"sin_bateria": 0, "voz_sobre_ritmo": 0, "eco": 0.2},
+                                beats=(_beats if _beats and dj_motor.compatibles(
+                                    self.biblioteca[indice_a].get("bpm") or ana_a["bpm"],
+                                    self.biblioteca[indice_b].get("bpm") or 1.0) else dj_motor.BEATS),
                                 entrar_s=entrar, al_compas=True,
                                 sincronizar=_nota is None or _nota >= dj_motor.NOTA_MINIMA, nota=_nota)
         if plan["sincronizada"] and min(dj_motor.grillas_confiables(audio_a, la, audio_b, lb, plan))                 < dj_motor.GRILLA_MINIMA:
             plan = dj_motor.planear(la, lb, self._rng, {"eco": 0.2}, entrar_s=entrar, al_compas=True,
                                     sincronizar=False)
         plan["nota_juez"] = _nota
-        _receta, _beats, _motivo = dj_versiones.receta_para(self.biblioteca[indice_a], self.biblioteca[indice_b])
         _ligero = not (dj_motor._de_regiones(self._anticipado.get(self.biblioteca[indice_a]["ruta"], {}).get("regiones"),
                                              max(0, plan["a0"] - SR), plan["a1"] + SR)
                        and self._anticipado.get(self.biblioteca[indice_b]["ruta"], {}).get("regiones"))
@@ -1281,4 +1365,7 @@ class SesionDJ:
                     "pos_s": t["pos"] / SR, "fin_s": t["fin"] / SR, "total_s": len(t["audio"]) / SR,
                     "receta": t.get("receta"), "siguiente": self.siguiente, "mensaje": self.mensaje,
                     "mezcla_lista": mezcla_lista and t["tipo"] == "cancion",
-                    "puede_votar": self._ultima_mezcla is not None}
+                    "puede_votar": self._ultima_mezcla is not None,
+                    "indice_siguiente": next((x["indice"] for x in self._tramos[1:] if x["tipo"] == "cancion"),
+                                             (self._pedido or {}).get("indice")),
+                    "mezcla_desde_s": (self._tramos[0]["fin"] / SR) if mezcla_lista else None}

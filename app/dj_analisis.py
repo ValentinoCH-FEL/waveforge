@@ -98,8 +98,11 @@ def de_nombre(ruta):
     partes = [x.strip() for x in base.split(" - ") if x.strip()]
     if partes and partes[0].isdigit():
         partes = partes[1:]
+    # en los packs de DJ, " - [Editor]" o " - (Dj X)" al final es quien hizo el edit, no el título
+    import re
+    partes = [x for x in partes if not re.fullmatch(r"[\(\[][^\)\]]*[\)\]]", x)] or partes
     if len(partes) >= 2:
-        return partes[0], " - ".join(partes[1:])
+        return partes[0], partes[1]
     return None, (partes[0] if partes else os.path.basename(ruta))
 
 

@@ -165,6 +165,10 @@ def nombre_de_genero(carpeta, todas):
     if len(lista) >= 3:
         while all(len(t) > comun + 1 and t[comun].lower() == lista[0][comun].lower() for t in lista):
             comun += 1
+    if not comun:  # carpeta suelta de un pack: se saca hasta la última palabra de pack («Remixes», «Pack»...)
+        marcas = [k for k, t in enumerate(mio) if t.lower() in ("remix", "remixes", "pack", "edit", "edits", "mix")]
+        if marcas and marcas[-1] < len(mio) - 1:
+            comun = marcas[-1] + 1
     resto = mio[comun:] or mio or [carpeta]
     return " · ".join(t.capitalize() if t.isupper() else t for t in resto)
 
@@ -219,10 +223,16 @@ def puntaje_de_version(a, b):
     return puntaje, razon
 
 
-def receta_para(a, b):
+def receta_para(a, b, a_mitad=False):
     """La receta del motor que piden las versiones, o None si deciden las reglas de siempre.
-    Devuelve (receta, beats, motivo)."""
+    a_mitad: el cambio es a mitad de A (lo pidió el DJ o «Mezclar ya»): con edits de DJ va de frente,
+    al compás; al final, B entra sola sobre el outro de A. Devuelve (receta, beats, motivo)."""
     entrada, salida_a = b.get("entrada", "normal"), a.get("salida", "normal")
+    es_edit = bool(b.get("etiquetas")) or bool(a.get("etiquetas")) or b.get("bpm_nombre") is not None
+    if a_mitad and es_edit:
+        if entrada == "voz":
+            return "entrada_acapella", 16, "a mitad de canción: la acapella de la nueva entra sobre este ritmo"
+        return "corte_directo", 8, "a mitad de canción: cambio de frente, en el compás"
     if entrada == "voz":
         return "entrada_acapella", None, "la acapella de la nueva canta sobre el ritmo de esta"
     if salida_a == "voz":

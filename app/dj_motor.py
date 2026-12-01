@@ -80,6 +80,13 @@ RECETAS = {
         "A": {"bateria": _corte(.75), "bajo": _corte(.75), "voz": _baja(0, .125), "otros": _baja(.125, .5)},
         "B": {"bateria": _entra(.75), "bajo": _entra(.75), "voz": _sube(.125, .25), "otros": _sube(.5, .75)},
     },
+    # a mitad de canción con edits de DJ: el cambio va de frente, en el «uno» del compás, a tempo
+    # (los edits ya traen sus subidas y efectos: no hace falta encimarlas)
+    "corte_directo": {
+        "nombre": "Cambio directo al compás",
+        "A": {s: _corte(.5) for s in STEMS},
+        "B": {s: _entra(.5) for s in STEMS},
+    },
     # sin igualar tempos (canciones de velocidades muy distintas): A se va con eco y B entra de golpe
     "eco_libre": {
         "nombre": "Corte con eco (tempos distintos)",
@@ -187,6 +194,11 @@ def planear(ana_a, ana_b, rng, pesos=None, beats=BEATS, salir_s=None, entrar_s=N
     j0 = int(np.searchsorted(beats_b, ana_b["inicio_s"]))
     j0 += (ana_b["fase"] - j0) % 4
     if i0 < 8 or i0 + beats * paso_a >= len(beats_a) or j0 + beats * paso_b + 4 >= len(beats_b):
+        if beats > BEATS_CORTO:  # no cabe tan larga (edits cortos, intro corta): se prueba la mitad
+            return planear(ana_a, ana_b, rng, pesos, beats // 2, salir_s, entrar_s, al_compas, sincronizar, nota)
+        if sincronizada and (paso_a != 1 or paso_b != 1):
+            # a doble/mitad de tempo no cabe: corte limpio, que usa la mitad de beats
+            return planear(ana_a, ana_b, rng, pesos, beats, salir_s, entrar_s, al_compas, False, nota)
         raise ErrorMezcla("Alguna de las dos canciones es muy corta para mezclarla.")
 
     if sincronizada:
@@ -212,7 +224,7 @@ def separar_ligero(audio):
 
 
 # Sin pistas de voz ni batería, solo tienen sentido las recetas que juegan con el bajo y el resto.
-RECETAS_LIGERAS = ("mezcla_larga", "cambio_de_bajo", "eco")
+RECETAS_LIGERAS = ("mezcla_larga", "cambio_de_bajo", "eco", "corte_directo")
 
 
 def separar_tramo(audio, ligero=False):
