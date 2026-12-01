@@ -116,7 +116,8 @@ def leer(ruta):
     # la canción en sí: artista y título (los dos primeros tramos " - "), cada uno hasta su primer
     # ( o [ (lo que sigue es la edición). Las palabras del título se respetan aunque sean de DJ
     # («J Balvin - Reggaeton», «Rkm & Ken Y - Down»)
-    tramos = [re.split(r"[\(\[]", t)[0] for t in resto.split(" - ")[:2]]
+    import dj_analisis
+    tramos = [re.split(r"[\(\[]", t)[0] for t in dj_analisis.partir_guiones(resto)[:2]]
     palabras = frozenset(p for p in _plano(" ".join(tramos)).split() if p not in _UNIONES and not p.isdigit())
     return {"bpm_nombre": bpms[0] if bpms else None, "bpm_salida": bpms[1] if len(bpms) > 1 else None,
             "etiquetas": sorted(etiquetas), "version": " · ".join(nombres) or "Original",

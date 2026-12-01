@@ -90,12 +90,28 @@ def metadatos(ruta):
     return datos
 
 
+def partir_guiones(texto):
+    """Parte «A - B - [Editor - IO]» en sus tramos " - ", sin partir lo que está entre ( ) o [ ]."""
+    tramos, actual, nivel, i = [], "", 0, 0
+    while i < len(texto):
+        c = texto[i]
+        nivel += c in "([" 
+        nivel -= c in ")]" and nivel > 0
+        if nivel == 0 and texto.startswith(" - ", i):
+            tramos.append(actual)
+            actual, i = "", i + 3
+            continue
+        actual += c
+        i += 1
+    return tramos + [actual]
+
+
 def de_nombre(ruta):
     """(artista, título) sacados del nombre del archivo: "03 - Artista - Título.mp3"."""
     base = os.path.splitext(os.path.basename(ruta))[0]
     import dj_versiones
     _bpm, base = dj_versiones._bpms(base)      # "095. Artista - ..." / "[128] - ...": el tempo no es nombre
-    partes = [x.strip() for x in base.split(" - ") if x.strip()]
+    partes = [x.strip() for x in partir_guiones(base) if x.strip()]
     if partes and partes[0].isdigit():
         partes = partes[1:]
     # en los packs de DJ, " - [Editor]" o " - (Dj X)" al final es quien hizo el edit, no el título

@@ -177,10 +177,30 @@ class SesionDJ:
         # misma canción en varias versiones: un grupo (no se repite en la sesión y se elige la versión)
         for cancion, grupo in zip(self.biblioteca, dj_versiones.agrupar([c["palabras"] for c in self.biblioteca])):
             cancion["grupo"] = grupo
+        self._ordenar_artista_titulo()
         self._hilo_biblioteca = threading.Thread(target=self._analizar_biblioteca, args=(self._generacion,),
                                                  daemon=True)
         self._hilo_biblioteca.start()
         return len(rutas)
+
+    def _ordenar_artista_titulo(self):
+        """Los packs de DJ no siempre ponen «Artista - Título» (a veces «Título - Artista»). El artista
+        es el que aparece en canciones distintas (Daddy Yankee, Wisin & Yandel...) o el que trae
+        «Ft.», «&», «,»: si el «título» lo parece más que el «artista», se dan vuelta."""
+        import re
+        def plano(t):
+            return re.sub(r"[\(\[].*", "", (t or "")).strip().lower()
+        temas = {}
+        for c in self.biblioteca:   # en cuántos temas distintos aparece cada nombre
+            for parte in (c.get("artista"), c.get("titulo")):
+                if parte:
+                    temas.setdefault(plano(parte), set()).add(c.get("grupo"))
+        def cara_de_artista(t):
+            conectores = 2 if re.search(r"(?i)\b(ft|feat|featuring|vs)\b\.?|&|,|\by\b", plano(t)) else 0
+            return conectores + len(temas.get(plano(t), ()))
+        for c in self.biblioteca:
+            if c.get("artista") and c.get("titulo") and cara_de_artista(c["titulo"]) > cara_de_artista(c["artista"]):
+                c["artista"], c["titulo"] = c["titulo"], c["artista"]
 
     def _genero_de(self, carpeta, relativa):
         """El género sale de la carpeta. Con el USB ordenado como Género/Artista/canción, es la
@@ -384,6 +404,7 @@ class SesionDJ:
         if ligero and receta not in dj_motor.RECETAS_LIGERAS:
             return
         plan["receta"], plan["forzada"], plan["motivo_version"] = receta, True, motivo
+        plan["receta_version"] = receta
         plan["edit"] = True
         # la nueva entra solo con ritmo: si esta está cantando, su voz sigue hasta que la nueva cante
         plan["permite_voz_continua"] = receta in ("mezcla_larga", "cambio_al_uno")
@@ -1220,7 +1241,7 @@ class SesionDJ:
             registro.update(self._situacion(plan, a, cancion_b, a_mitad))
             self._caracteristicas_de[id(registro)] = (caracteristicas, cancion_b["titulo"])
             nombre = dj_motor.RECETAS[plan["receta"]]["nombre"]
-            if plan.get("motivo_version"):
+            if plan.get("motivo_version") and plan["receta"] == plan.get("receta_version"):
                 nombre += f" — {plan['motivo_version']}"
             tramo_mezcla = {"tipo": "mezcla", "indice": indice_b, "titulo": f"{a['titulo']}  →  {cancion_b['titulo']}",
                             "audio": resultado["mezcla"], "pos": 0, "fin": len(resultado["mezcla"]),
@@ -1374,7 +1395,7 @@ class SesionDJ:
         self._sonadas.add(indice_b)
         self._ya = tramo_b  # el bucle principal sigue desde esta
         self.siguiente = cancion_b["titulo"]
-        if plan.get("motivo_version"):
+        if plan.get("motivo_version") and plan["receta"] == plan.get("receta_version"):
             nombre += f" — {plan['motivo_version']}"
         self.mensaje = f"Cambiando ya: «{nombre}» en {plan['a0'] / SR - ahora:.0f} s"
         self._al_evento("estado", "")
