@@ -60,8 +60,16 @@ def registrar_error(donde, detalle):
         pass
 
 
-def salidas_de_audio():
-    """[(id, nombre)] de las salidas de audio estéreo del equipo (sin repetirlas por cada driver)."""
+def salidas_de_audio(refrescar=False):
+    """[(id, nombre)] de las salidas de audio estéreo del equipo (sin repetirlas por cada driver).
+    refrescar: vuelve a buscar dispositivos (un parlante Bluetooth que se conectó recién). Solo
+    se puede si no hay nada sonando (reinicia el audio)."""
+    if refrescar and sd is not None:
+        try:
+            sd._terminate()
+            sd._initialize()
+        except Exception:  # noqa: BLE001
+            pass
     try:
         api = sd.query_hostapis(sd.default.hostapi)
         return [(i, sd.query_devices(i)["name"]) for i in api["devices"]
@@ -374,6 +382,16 @@ class SesionDJ:
         # la nueva entra solo con ritmo: si esta está cantando, su voz sigue hasta que la nueva cante
         plan["permite_voz_continua"] = receta in ("mezcla_larga", "cambio_al_uno")
 
+    @staticmethod
+    def _situacion(plan, a, b, a_mitad):
+        """Cómo fue el cambio, para que un modelo aprenda después qué funciona en cada situación
+        (se guarda con cada transición y con tu voto: ver calificar)."""
+        return {"entrada_b": b.get("entrada"), "salida_a": a.get("salida"),
+                "etiquetas_a": a.get("etiquetas"), "etiquetas_b": b.get("etiquetas"),
+                "a_mitad": bool(a_mitad), "receta_final": plan.get("receta"), "forzada": bool(plan.get("forzada")),
+                "corte_voz": plan.get("corte_voz"), "beats_plan": plan.get("beats"),
+                "bpm_a": a.get("bpm"), "bpm_b": b.get("bpm"), "igualar_volumen": plan.get("igualar_volumen")}
+
     def _libres(self, actual):
         """Qué canciones pueden sonar todavía: ninguna versión de una canción que ya sonó (ni de
         la que suena) se repite en la sesión."""
@@ -588,6 +606,42 @@ class SesionDJ:
             registrar_error("trabajo del DJ", traceback.format_exc())
             self._al_evento("aviso", f"El DJ tuvo un problema: {error}")
 
+    def _abrir_salida(self, dispositivo):
+        # 0,5 s de colchón: aunque la PC esté ocupada un momento, el sonido no se corta (y alcanza
+        # para la demora propia de un parlante Bluetooth)
+        flujo = sd.OutputStream(samplerate=SR, channels=2, dtype="float32", callback=self._callback,
+                                blocksize=2048, latency=0.5, device=dispositivo)
+        flujo.start()
+        return flujo
+
+    def cambiar_salida(self, dispositivo):
+        """Cambia la salida del público AL INSTANTE, aunque esté sonando (por ejemplo a un parlante
+        Bluetooth). Si el dispositivo no abre, sigue por la salida que había. Devuelve None o el error."""
+        self.salida_publico = dispositivo
+        viejo = self._stream
+        if viejo is None:
+            return None
+        try:
+            viejo.stop()       # primero se para (si no, los dos pedirían audio y la canción saltaría)
+            self._stream = self._abrir_salida(dispositivo)
+        except Exception as error:  # noqa: BLE001
+            try:
+                viejo.start()
+                self._stream = viejo
+            except Exception:  # noqa: BLE001
+                pass
+            return str(error)
+        try:
+            viejo.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+    def salida_viva(self):
+        """False si la salida se cayó (el parlante Bluetooth se desconectó o se apagó)."""
+        flujo = self._stream
+        return flujo is None or bool(getattr(flujo, "active", True))
+
     def audio_en_memoria(self, indice):
         """El audio de una canción si ya está cargado (sonando, en cola o anticipado), para dibujar
         su onda en la pantalla. None si no está: no se decodifica nada por esto."""
@@ -640,10 +694,7 @@ class SesionDJ:
             self._tramos = [tramo_a]
         self._sonadas.add(indice)
         try:
-            self._stream = sd.OutputStream(samplerate=SR, channels=2, dtype="float32", callback=self._callback,
-                                           blocksize=2048, latency=0.5, device=self.salida_publico)
-            # 0,5 s de colchón: aunque la PC esté ocupada un momento, el sonido no se corta
-            self._stream.start()
+            self._stream = self._abrir_salida(self.salida_publico)
         except Exception as error:
             self._stream = None
             self._al_evento("error", f"No se pudo abrir la salida de audio:\n{error}")
@@ -1158,6 +1209,7 @@ class SesionDJ:
                         "receta": plan["receta"], "sincronizada": plan["sincronizada"], "beats": plan["beats"],
                         "estilo": bool(self.estilo), "nota_juez": nota_juez,
                         "version_a": a.get("version"), "version_b": cancion_b.get("version")}
+            registro.update(self._situacion(plan, a, cancion_b, a_mitad))
             self._caracteristicas_de[id(registro)] = (caracteristicas, cancion_b["titulo"])
             nombre = dj_motor.RECETAS[plan["receta"]]["nombre"]
             if plan.get("motivo_version"):
@@ -1297,6 +1349,7 @@ class SesionDJ:
         registro = {"fecha": time.strftime("%Y-%m-%d %H:%M:%S"), "a": a["titulo"], "b": cancion_b["titulo"],
                     "receta": plan["receta"], "sincronizada": plan["sincronizada"], "beats": plan["beats"],
                     "ya": True}
+        registro.update(self._situacion(plan, a, cancion_b, entrar < ana_a["fin_s"] - 40.0))
         nombre = dj_motor.RECETAS[plan["receta"]]["nombre"]
         tramo_mezcla = {"tipo": "mezcla", "indice": indice_b, "titulo": f"{a['titulo']}  →  {cancion_b['titulo']}",
                         "audio": resultado["mezcla"], "pos": 0, "fin": len(resultado["mezcla"]),
