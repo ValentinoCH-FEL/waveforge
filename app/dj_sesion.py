@@ -23,6 +23,7 @@ import dj_equipo
 import dj_juez
 import dj_letra
 import dj_motor
+import dj_versiones
 from dj_analisis import SR
 
 try:
@@ -136,6 +137,10 @@ class SesionDJ:
         self.carpeta = carpeta
         rutas = dj_analisis.listar_canciones(carpeta)
         self.biblioteca = []
+        try:  # las carpetas de primer nivel: para limpiar el prefijo común de un pack de DJ
+            self._carpetas_raiz = [e.name for e in os.scandir(carpeta) if e.is_dir()]
+        except OSError:
+            self._carpetas_raiz = []
         for ruta in rutas:
             # El género sale de la carpeta donde está la canción (USB/Salsa/..., USB/Rock/...): es la
             # clasificación de quien armó el USB. Si está suelta en la raíz, se usa la etiqueta del archivo.
@@ -145,6 +150,9 @@ class SesionDJ:
             cancion = {"ruta": ruta, "titulo": titulo, "artista": artista, "genero": carpeta_genero or "Sin género",
                        "de_carpeta": carpeta_genero is not None, "bpm": None, "tono": None, "camelot": None,
                        "energia": None, "dur": None, "error": None}
+            # lo que el DJ que armó el pack puso en el nombre: BPM, tipo de versión (IO, Acapella,
+            # Coro...) y cómo entra y sale (ver dj_versiones)
+            cancion.update(dj_versiones.leer(ruta))
             try:
                 guardado = dj_analisis.en_cache(ruta)
                 if guardado and guardado.get("v") == dj_analisis.VERSION_ANALISIS:
@@ -152,6 +160,9 @@ class SesionDJ:
             except OSError:
                 pass
             self.biblioteca.append(cancion)
+        # misma canción en varias versiones: un grupo (no se repite en la sesión y se elige la versión)
+        for cancion, grupo in zip(self.biblioteca, dj_versiones.agrupar([c["palabras"] for c in self.biblioteca])):
+            cancion["grupo"] = grupo
         self._hilo_biblioteca = threading.Thread(target=self._analizar_biblioteca, args=(self._generacion,),
                                                  daemon=True)
         self._hilo_biblioteca.start()
@@ -165,19 +176,22 @@ class SesionDJ:
         if relativa == ".":
             return base
         primera = relativa.split(os.sep)[0]
+        limpio = dj_versiones.nombre_de_genero(primera, getattr(self, "_carpetas_raiz", []))
         if primera not in self._tiene_subcarpetas:
             ruta = os.path.join(carpeta, primera)
             try:
                 self._tiene_subcarpetas[primera] = any(e.is_dir() for e in os.scandir(ruta))
             except OSError:
                 self._tiene_subcarpetas[primera] = False
-        return primera if self._tiene_subcarpetas[primera] or base is None else base
+        return limpio if self._tiene_subcarpetas[primera] or base is None else base
 
     @staticmethod
     def _aplicar(cancion, datos):
         """Pasa a la canción lo que dio el análisis (y las etiquetas del archivo, donde falte algo)."""
         for clave in ("bpm", "tono", "camelot", "energia", "dur", "patron", "timbre", "instrumentos"):
             cancion[clave] = datos.get(clave)
+        cancion["bpm_medido"] = cancion["bpm"]
+        cancion["bpm"] = dj_versiones.bpm_final(cancion.get("bpm_nombre"), cancion["bpm"])
         # El nombre del archivo («Artista - Título.mp3») manda: las etiquetas internas de los MP3
         # suelen venir mal (otro artista, «lyrics», «Official Music Video»). Solo se usan si el
         # nombre no trae el artista.
@@ -339,12 +353,31 @@ class SesionDJ:
             self._avanzar_bloque()
         return self.plan[self._bloque]["genero"]
 
+    @staticmethod
+    def _aplicar_version(plan, receta, motivo, ligero):
+        """Si las versiones de los archivos piden una receta (acapella que entra, IO con IO...), se
+        usa esa, siempre que el ritmo calce (mezcla sincronizada) y el equipo pueda separar."""
+        if receta is None or not plan["sincronizada"]:
+            return
+        if ligero and receta not in dj_motor.RECETAS_LIGERAS:
+            return
+        plan["receta"], plan["forzada"], plan["motivo_version"] = receta, True, motivo
+
+    def _libres(self, actual):
+        """Qué canciones pueden sonar todavía: ninguna versión de una canción que ya sonó (ni de
+        la que suena) se repite en la sesión."""
+        grupo = lambda i: self.biblioteca[i].get("grupo", ("i", i))
+        usados = {grupo(i) for i in self._sonadas if i < len(self.biblioteca)}
+        if actual is not None:
+            usados.add(grupo(actual))
+        return lambda i: i != actual and i not in self._sonadas and grupo(i) not in usados
+
     def _elegir(self, actual, bpm_actual):
         """La siguiente canción, con criterio de DJ: respeta el plan (género y duración), y dentro
         de lo permitido prefiere tempo que se pueda igualar, tonalidad compatible, energía
         parecida y (si se pidió) el mismo artista. Algo de azar hace cada sesión distinta."""
-        pendientes = [i for i, c in enumerate(self.biblioteca)
-                      if i != actual and i not in self._sonadas and c["error"] is None]
+        libre = self._libres(actual)
+        pendientes = [i for i, c in enumerate(self.biblioteca) if libre(i) and c["error"] is None]
         if not pendientes:
             return None
         cancion_actual = self.biblioteca[actual] if actual is not None else None
@@ -387,6 +420,8 @@ class SesionDJ:
         tempo que se pueda igualar, tonalidad compatible, batería parecida (huella de percusión),
         energía parecida y, si se pidió, el mismo artista. Devuelve [{indice, puntaje, razones}]."""
         cancion_actual = self.biblioteca[actual]
+        if cancion_actual.get("bpm_salida"):  # el edit termina a otro tempo («096 - 085 - ...»)
+            bpm_actual = cancion_actual["bpm_salida"]
         if self._escala_timbre is None:
             self._escala_timbre = dj_analisis.escala_timbre(self.biblioteca)
         lista = []
@@ -426,11 +461,24 @@ class SesionDJ:
                 razones.append("mismo artista")
                 if self.preferir_artista:
                     puntaje += 1.0
+            extra, razon = dj_versiones.puntaje_de_version(cancion_actual, c)
+            puntaje += extra                                                            # versión de DJ (IO, Acapella...)
+            if razon:
+                razones.insert(0, razon)
+            if dj_versiones.familia(c["genero"]) == dj_versiones.familia(cancion_actual["genero"])                     and c["genero"] != cancion_actual["genero"]:
+                puntaje += 0.75                                                         # género hermano (Reggaeton · X)
             if azar:
                 puntaje += self._rng.uniform(0.0, 0.5)                                  # cada sesión, distinta
             lista.append({"indice": i, "puntaje": puntaje, "razones": razones, "parecido": parecido})
         lista.sort(key=lambda r: -r["puntaje"])
-        return lista
+        # de cada canción, solo su mejor versión para este cambio (la lista no se llena de la misma)
+        vistos, unica = set(), []
+        for r in lista:
+            g = self.biblioteca[r["indice"]].get("grupo", ("i", r["indice"]))
+            if g not in vistos:
+                vistos.add(g)
+                unica.append(r)
+        return unica
 
     def recomendar(self, cuantas=5):
         """Las mejores canciones para seguir a la que suena, con sus razones (el copiloto).
@@ -443,8 +491,9 @@ class SesionDJ:
         bpm = (actual.get("analisis") or {}).get("bpm") or self.biblioteca[indice]["bpm"]
         if bpm is None:
             return []
+        libre = self._libres(indice)
         pendientes = [i for i, c in enumerate(self.biblioteca)
-                      if i != indice and i not in self._sonadas and c["error"] is None and c["bpm"] is not None]
+                      if libre(i) and c["error"] is None and c["bpm"] is not None]
         genero = self._genero_del_plan()
         if genero is not None:
             pendientes = [i for i in pendientes if self.biblioteca[i]["genero"] == genero] or pendientes
@@ -956,6 +1005,11 @@ class SesionDJ:
                              "mezcla_larga": 0.3 + t["fundido"] + t["graves"],
                              "sin_bateria": 0.3 + t["graves"] + t["fundido"], "voz_sobre_ritmo": 0.3 + 2 * t["fundido"]}
                     pesos = {r: pesos.get(r, 0.5) * g for r, g in gusto.items()}
+                # las versiones de DJ (IO, Acapella, Coro...) dicen cómo conviene el cambio
+                por_version, beats_version, motivo_version = dj_versiones.receta_para(
+                    self.biblioteca[indice], cancion_b)
+                if beats_version and not self.estilo:
+                    beats = beats_version
                 if entrar_s is not None:  # el DJ eligió dónde cambiar: el ritmo de A se mide ahí
                     salir_s = entrar_s + 2.0 * beats * 60.0 / ana_a["bpm"] + 3.0
                 # el ritmo se vuelve a medir, fino, justo donde se mezcla (final de A, inicio de B),
@@ -991,6 +1045,7 @@ class SesionDJ:
                     # el ritmo medido no calza con la música justo donde se mezcla: corte limpio
                     plan = dj_motor.planear(fin_a, ini_b, self._rng, pesos, beats=beats, salir_s=salir_s,
                                             entrar_s=entrar_s, sincronizar=False)
+                self._aplicar_version(plan, por_version, motivo_version, ligero)
                 plan["nota_juez"] = nota_juez
                 plan["ligero"] = ligero
                 plan["regiones_a"] = self._anticipado.get(self.biblioteca[indice]["ruta"], {}).get("regiones")
@@ -1018,9 +1073,12 @@ class SesionDJ:
                         "genero_a": a["genero"], "genero_b": cancion_b["genero"],
                         "energia_a": a["energia"], "energia_b": cancion_b["energia"],
                         "receta": plan["receta"], "sincronizada": plan["sincronizada"], "beats": plan["beats"],
-                        "estilo": bool(self.estilo), "nota_juez": nota_juez}
+                        "estilo": bool(self.estilo), "nota_juez": nota_juez,
+                        "version_a": a.get("version"), "version_b": cancion_b.get("version")}
             self._caracteristicas_de[id(registro)] = (caracteristicas, cancion_b["titulo"])
             nombre = dj_motor.RECETAS[plan["receta"]]["nombre"]
+            if plan.get("motivo_version"):
+                nombre += f" — {plan['motivo_version']}"
             tramo_mezcla = {"tipo": "mezcla", "indice": indice_b, "titulo": f"{a['titulo']}  →  {cancion_b['titulo']}",
                             "audio": resultado["mezcla"], "pos": 0, "fin": len(resultado["mezcla"]),
                             "registro": registro, "receta": nombre}
@@ -1136,6 +1194,11 @@ class SesionDJ:
             plan = dj_motor.planear(la, lb, self._rng, {"eco": 0.2}, entrar_s=entrar, al_compas=True,
                                     sincronizar=False)
         plan["nota_juez"] = _nota
+        _receta, _beats, _motivo = dj_versiones.receta_para(self.biblioteca[indice_a], self.biblioteca[indice_b])
+        _ligero = not (dj_motor._de_regiones(self._anticipado.get(self.biblioteca[indice_a]["ruta"], {}).get("regiones"),
+                                             max(0, plan["a0"] - SR), plan["a1"] + SR)
+                       and self._anticipado.get(self.biblioteca[indice_b]["ruta"], {}).get("regiones"))
+        self._aplicar_version(plan, _receta, _motivo, _ligero)
         regiones_a = self._anticipado.get(self.biblioteca[indice_a]["ruta"], {}).get("regiones")
         regiones_b = self._anticipado.get(self.biblioteca[indice_b]["ruta"], {}).get("regiones")
         plan["regiones_a"], plan["regiones_b"] = regiones_a, regiones_b
@@ -1163,6 +1226,8 @@ class SesionDJ:
         self._sonadas.add(indice_b)
         self._ya = tramo_b  # el bucle principal sigue desde esta
         self.siguiente = cancion_b["titulo"]
+        if plan.get("motivo_version"):
+            nombre += f" — {plan['motivo_version']}"
         self.mensaje = f"Cambiando ya: «{nombre}» en {plan['a0'] / SR - ahora:.0f} s"
         self._al_evento("estado", "")
         return cancion_b["titulo"]

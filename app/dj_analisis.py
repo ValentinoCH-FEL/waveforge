@@ -92,7 +92,10 @@ def metadatos(ruta):
 
 def de_nombre(ruta):
     """(artista, título) sacados del nombre del archivo: "03 - Artista - Título.mp3"."""
-    partes = [x.strip() for x in os.path.splitext(os.path.basename(ruta))[0].split(" - ")]
+    base = os.path.splitext(os.path.basename(ruta))[0]
+    import dj_versiones
+    _bpm, base = dj_versiones._bpms(base)      # "095. Artista - ..." / "[128] - ...": el tempo no es nombre
+    partes = [x.strip() for x in base.split(" - ") if x.strip()]
     if partes and partes[0].isdigit():
         partes = partes[1:]
     if len(partes) >= 2:

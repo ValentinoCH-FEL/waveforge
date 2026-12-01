@@ -111,10 +111,10 @@ class PestanaDJ(ttk.Frame):
 
         marco_tabla = ttk.Frame(izquierda)
         marco_tabla.pack(fill="both", expand=True)
-        self.tabla = ttk.Treeview(marco_tabla, columns=("titulo", "artista", "genero", "bpm", "tono"),
+        self.tabla = ttk.Treeview(marco_tabla, columns=("titulo", "artista", "version", "genero", "bpm", "tono"),
                                   show="headings", selectmode="browse")
         for columna, texto, ancho, ancla in (("titulo", "Canción", 250, "w"), ("artista", "Artista", 150, "w"),
-                                             ("genero", "Género", 110, "w"), ("bpm", "BPM", 50, "e"),
+                                             ("version", "Versión", 110, "w"), ("genero", "Género", 110, "w"), ("bpm", "BPM", 50, "e"),
                                              ("tono", "Tono", 80, "center")):
             self.tabla.heading(columna, text=texto)
             self.tabla.column(columna, width=ancho, anchor=ancla, stretch=columna == "titulo")
@@ -467,7 +467,9 @@ class PestanaDJ(ttk.Frame):
 
     @staticmethod
     def _valores(cancion):
-        base = (cancion["titulo"], cancion["artista"] or "", cancion["genero"])
+        version = cancion.get("version") or ""
+        base = (cancion["titulo"], cancion["artista"] or "", "" if version == "Original" else version,
+                cancion["genero"])
         if cancion["error"]:
             return base + ("—", "no sirve")
         if cancion["bpm"] is None:

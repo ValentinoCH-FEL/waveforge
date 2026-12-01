@@ -73,6 +73,13 @@ RECETAS = {
         "A": {s: _corte(.5) for s in STEMS},
         "B": {"bateria": _entra(.25), "bajo": _entra(.5), "voz": _entra(.5), "otros": _entra(.5)},
     },
+    # para versiones de DJ con acapella al inicio («Intro Acapella», «In Aca»): la voz de B entra
+    # sola sobre el ritmo de A (la voz de A ya se fue) y en el compás 7 el ritmo cambia de golpe al de B
+    "entrada_acapella": {
+        "nombre": "Acapella de la nueva sobre el ritmo",
+        "A": {"bateria": _corte(.75), "bajo": _corte(.75), "voz": _baja(0, .125), "otros": _baja(.125, .5)},
+        "B": {"bateria": _entra(.75), "bajo": _entra(.75), "voz": _sube(.125, .25), "otros": _sube(.5, .75)},
+    },
     # sin igualar tempos (canciones de velocidades muy distintas): A se va con eco y B entra de golpe
     "eco_libre": {
         "nombre": "Corte con eco (tempos distintos)",
@@ -458,13 +465,14 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
     voz_continua = None
     nota = plan.get("nota_juez")
     seguro = nota is None or nota >= NOTA_SEGURA   # sin juez (modo sin modelo) se confía en la grilla
-    if plan["sincronizada"] and not ligero and seguro:
+    forzada = plan.get("forzada")  # la eligió la versión del archivo (IO, Acapella...): se respeta
+    if plan["sincronizada"] and not ligero and seguro and not forzada:
         voz_continua = _voz_continua(tramo_a, tramo_b, beats_a, BEATS)
     if voz_continua is not None:
         receta, plan["receta"] = voz_continua, "voz_continua"
         RECETAS["voz_continua"]["nombre"] = voz_continua["nombre"]
     # --- puente de batería: si B empieza sin batería (guitarra, piano), la de A marca el ritmo ---
-    elif plan["sincronizada"] and not ligero:
+    elif plan["sincronizada"] and not ligero and not forzada:
         puente = _puente_de_bateria(tramo_a, tramo_b, beats_a, BEATS)
         if puente is not None:
             receta = puente
