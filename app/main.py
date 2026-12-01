@@ -479,6 +479,26 @@ def main():
     root = tk.Tk()
     AppEstudioAudio(root)
     root.mainloop()
+    _cerrar_todo()
+
+
+def _cerrar_todo():
+    """Al cerrar la ventana: apaga los procesos de fondo (IA de separación, preparación del USB) y
+    sale. Si no, Python se queda esperando a que terminen y el programa sigue abierto sin ventana."""
+    try:
+        import dj_trabajador
+        dj_trabajador.cerrar()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import psutil
+        hijos = psutil.Process().children(recursive=True)
+        for hijo in hijos:
+            hijo.terminate()
+        psutil.wait_procs(hijos, timeout=3)
+    except Exception:  # noqa: BLE001
+        pass
+    os._exit(0)
 
 
 if __name__ == "__main__":

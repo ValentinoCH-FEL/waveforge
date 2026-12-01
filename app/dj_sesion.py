@@ -1145,7 +1145,9 @@ class SesionDJ:
                 if beats_version and not self.estilo and bpm_a_lib and bpm_b_lib                         and dj_motor.compatibles(bpm_a_lib, bpm_b_lib):
                     beats = beats_version   # el largo que pide el edit, solo si los tempos se pueden igualar
                 if entrar_s is not None:  # el DJ eligió dónde cambiar: el ritmo de A se mide ahí
-                    salir_s = entrar_s + 2.0 * beats * 60.0 / ana_a["bpm"] + 3.0
+                    # la medición fina del ritmo cubre 60 s que terminan en salir_s: tiene que incluir
+                    # el punto elegido (si la mezcla es más larga, planear() la acorta para que quepa)
+                    salir_s = entrar_s + min(2.0 * beats * 60.0 / ana_a["bpm"], 50.0) + 3.0
                 # el ritmo se vuelve a medir, fino, justo donde se mezcla (final de A, inicio de B),
                 # y el juez (IA entrenada) elige la lectura del ritmo de B que va a quedar en ritmo
                 caracteristicas, nota_juez = None, None
@@ -1317,7 +1319,7 @@ class SesionDJ:
         _nota = None
         try:  # el ritmo, medido fino donde se mezcla; el juez dice si de verdad calza
             la, opciones = dj_juez.candidatos(audio_a, ana_a, audio_b, ana_b, self.biblioteca[indice_a],
-                                              self.biblioteca[indice_b], salir_s=ahora + 40.0)
+                                              self.biblioteca[indice_b], salir_s=ahora + 52.0)
             lb, _nota = dj_juez.elegir(la, opciones)
         except Exception:  # noqa: BLE001
             la, lb = ana_a, ana_b
