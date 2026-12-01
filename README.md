@@ -140,7 +140,7 @@ Guarda un registro (`registro.log`) de lo que se hizo y cuándo.
 
 ## Cómo correrlo
 
-**Windows:** doble clic en `iniciar.bat`. **Mac/Linux:** `./iniciar.sh`.
+**Instalador:** ver [INSTALAR.md](INSTALAR.md) (doble clic en `Instalar Waveforge (Mac).command` o `Instalar Waveforge (Windows).bat`). Sin instalar: **Windows** `iniciar.bat`, **Mac/Linux** `./iniciar.sh`.
 
 La primera vez prepara todo solo (tarda varios minutos) y después solo
 abre la app:

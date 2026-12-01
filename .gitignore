@@ -14,3 +14,5 @@ native/*.dylib
 
 # Registro local de la sesión
 registro.log
+instalador/Waveforge.ico
+instalacion_mac.log

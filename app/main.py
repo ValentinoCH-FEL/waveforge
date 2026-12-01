@@ -9,6 +9,7 @@ main.py — ventana principal (Tkinter), con tres pestañas:
 
 import datetime
 import os
+import sys
 import threading
 import time
 import traceback
@@ -38,6 +39,9 @@ ATAJOS = {
     "<Control-Z>": "rehacer", "<plus>": "acercar", "<KP_Add>": "acercar", "<minus>": "alejar",
     "<KP_Subtract>": "alejar", "<Home>": "inicio", "<Control-a>": "todo", "<Escape>": "escape",
 }
+if sys.platform == "darwin":  # en Mac los atajos van con ⌘ (Command), no con Control
+    ATAJOS.update({"<Command-z>": "deshacer", "<Command-Z>": "rehacer", "<Command-y>": "rehacer",
+                   "<Command-a>": "todo", "<BackSpace>": "suprimir"})
 
 
 class AppEstudioAudio:
@@ -126,7 +130,7 @@ class AppEstudioAudio:
         """Los atajos solo actúan en Moldear, y no mientras se escribe en un campo de texto."""
         if self.pestanas.select() != str(self.editor):
             return
-        if isinstance(evento.widget, (tk.Entry, ttk.Entry)) and not isinstance(evento.widget, ttk.Combobox):
+        if isinstance(evento.widget, (tk.Entry, ttk.Entry, tk.Text)) and not isinstance(evento.widget, ttk.Combobox):
             return
         self.editor.tecla(accion)
         return "break"

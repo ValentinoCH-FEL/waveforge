@@ -14,6 +14,7 @@ if exist "%VPY%" goto :dependencias
 set "PY="
 where py >nul 2>nul && set "PY=py -3"
 if not defined PY where python >nul 2>nul && set "PY=python"
+if not defined PY for %%v in (313 312 314) do if not defined PY if exist "%LOCALAPPDATA%\Programs\Python\Python%%v\python.exe" set "PY="%LOCALAPPDATA%\Programs\Python\Python%%v\python.exe""
 if not defined PY (
     echo No se encontro Python. Instalalo desde https://www.python.org/downloads/
     echo o con: winget install Python.Python.3.14
@@ -46,6 +47,7 @@ call native\build_windows.bat
 
 :ffmpeg
 REM ---- 4. ffmpeg (convertir archivos y descargar) ----
+if defined WAVEFORGE_SOLO_INSTALAR goto :abrir
 where ffmpeg >nul 2>nul && goto :abrir
 echo.
 echo Falta ffmpeg: sin el solo se pueden abrir archivos WAV.
@@ -58,6 +60,8 @@ pause
 exit /b 0
 
 :abrir
+REM El instalador solo prepara todo; no abre la app (la abre el al final si se pide)
+if defined WAVEFORGE_SOLO_INSTALAR exit /b 0
 REM Rutas completas: funciona aunque algo de arriba haya cambiado de carpeta.
 start "" "%~dp0.venv\Scripts\pythonw.exe" "%~dp0app\main.py"
 exit /b 0

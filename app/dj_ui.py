@@ -7,6 +7,8 @@ dj_ui.py — pestaña "DJ": elegir una carpeta o USB con música y dejar que el 
     👍 / 👎 para calificar cada transición (con eso el DJ va aprendiendo tu gusto).
 """
 
+import os
+import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -25,7 +27,19 @@ DURACIONES = {"Sin límite": None, "15 minutos": ("min", 15), "30 minutos": ("mi
 
 
 def unidad_extraible():
-    """Letra de la primera unidad extraíble conectada (ej. "E:/"), o None. Solo en Windows."""
+    """Primera unidad extraíble conectada: la letra en Windows (ej. "E:/") o, en Mac, el volumen
+    montado en /Volumes que no sea el disco del sistema (ej. "/Volumes/USB/"). None si no hay."""
+    if sys.platform == "darwin":
+        try:
+            for nombre in sorted(os.listdir("/Volumes")):
+                ruta = os.path.join("/Volumes", nombre)
+                # el disco del sistema aparece como enlace a "/"; los USB son puntos de montaje
+                if (not nombre.startswith(".") and os.path.ismount(ruta)
+                        and os.path.realpath(ruta) != "/" and os.access(ruta, os.R_OK)):
+                    return ruta + "/"
+        except OSError:
+            pass
+        return None
     try:
         import ctypes
         import string
@@ -202,7 +216,9 @@ class PestanaDJ(ttk.Frame):
         lienzo.create_window((10, 10), window=caja, anchor="nw", width=450)
         caja.bind("<Configure>", lambda e: lienzo.configure(scrollregion=lienzo.bbox("all")))
         # deslizar la cabina con la rueda del ratón cuando el puntero está encima
-        rueda = lambda e: lienzo.yview_scroll(int(-e.delta / 120), "units")
+        # Windows manda la rueda en saltos de 120; la Mac (trackpad) manda pasos chicos
+        rueda = lambda e: lienzo.yview_scroll(
+            int(-e.delta / 120) if abs(e.delta) >= 120 else (-1 if e.delta > 0 else 1), "units")
         lienzo.bind("<Enter>", lambda e: lienzo.bind_all("<MouseWheel>", rueda))
         lienzo.bind("<Leave>", lambda e: lienzo.unbind_all("<MouseWheel>"))
 
