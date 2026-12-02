@@ -20,8 +20,8 @@ from dj_analisis import SR
 
 BEATS = 32                    # largo de la transición: 8 compases
 BEATS_CORTO = 16              # transición corta cuando el ritmo no calza seguro: 4 compases
-MAX_DIFERENCIA_TEMPO = 0.10   # hasta ±10 % se igualan los tempos (como el pitch de un DJ); más, corte con eco
-# medido con tus cambios (1/12): con 99→90 BPM, estirando el tempo los golpes caen juntos
+MAX_DIFERENCIA_TEMPO = 0.06   # hasta ±6 % se igualan los tempos; más, corte con eco
+# (probado 10 % el 1/12: la nueva suena acelerada y luego se nota cómo vuelve a su velocidad)
 NOTA_SEGURA = 1.4             # nota del juez desde la que el ritmo calza seguro (para encimar canciones completas)
 NOTA_MINIMA = 1.2             # por debajo, ni se sincroniza: corte limpio
 SEGUNDOS_VUELTA = 8.0         # lo que tarda B en volver a su velocidad original
@@ -362,10 +362,24 @@ def _fracciones(tramo, beats_rel):
     return {s: _energia_por_beat(tramo[s], beats_rel) / total for s in STEMS}
 
 
+def _relevo_de_ritmo(beats, largo):
+    """El ritmo pasa de A a B en `largo` beats, sin golpe: la batería y la melodía de B suben
+    desde el inicio; el bajo se cambia en el «uno» de la mitad (nunca dos bajos a la vez) y desde
+    ahí la batería y la melodía de A se van. Antes (hasta el 2/12) el ritmo de A se cortaba entero
+    en el primer beat y sonaba a cambio de golpe. Devuelve (receta_a, receta_b) sin las voces."""
+    hasta = min(max(largo, 8), beats) / beats
+    medio = max(4, int(round(min(max(largo, 8), beats) / 2 / 4)) * 4) / beats
+    receta_a = {"bateria": _baja(medio, hasta), "bajo": _corte(medio)}
+    receta_b = {"bateria": _sube(0.0, medio), "bajo": _entra(medio)}
+    for s in MELODICOS:
+        receta_a[s], receta_b[s] = _baja(medio, hasta), _sube(0.0, hasta)
+    return receta_a, receta_b
+
+
 def _voz_continua(tramo_a, tramo_b, beats_rel, beats):
     """Si A está cantando cuando empieza el cambio, su voz NO se apaga: sigue a la misma intensidad,
-    pero ya sobre el ritmo de B (la batería, el bajo y la melodía de A se van en el primer cuarto y
-    entran los de B). Cuando B empieza a cantar, la voz de A se corta en el respiro más cercano (el
+    pero ya sobre el ritmo de B (la batería, el bajo y la melodía de A se cruzan con los de B en
+    4 compases). Cuando B empieza a cantar, la voz de A se corta en el respiro más cercano (el
     compás donde menos canta, para no cortar una palabra) y sigue la voz de B: nunca dos voces a la
     vez. Si A no está cantando, devuelve None y se usa la mezcla de siempre."""
     fa, fb = _fracciones(tramo_a, beats_rel), _fracciones(tramo_b, beats_rel)
@@ -379,12 +393,10 @@ def _voz_continua(tramo_a, tramo_b, beats_rel, beats):
     # el respiro de A: entre 2 compases antes y el momento en que canta B, el compás con menos voz
     # el cambio es FIJO: justo en el compás donde canta B (los edits de DJ están hechos así)
     f_corte = min(canta_b, beats) / beats
-    # Desde el «uno» del cambio el ritmo ya es el de B (batería, bajo y melodía de A salen en un
-    # beat y entran los de B): A solo pone la voz, a la misma intensidad. En el compás donde B
-    # canta, la voz de A se corta de golpe y sigue B sola: nunca dos voces ni dos ritmos.
-    receta_a = {s: _corte(0.0) for s in STEMS}
+    # El ritmo pasa de A a B en 4 compases, sin golpe (_relevo_de_ritmo); la voz de A sigue a la
+    # misma intensidad. En el compás donde B canta, la voz de A se corta y sigue B: nunca dos voces.
+    receta_a, receta_b = _relevo_de_ritmo(beats, 16)
     receta_a["voz"] = _corte(f_corte)
-    receta_b = {s: _sube(0.0, _E) for s in STEMS}
     receta_b["voz"] = _entra(f_corte)
     return {"nombre": "Voz continua (canta sobre el ritmo nuevo)", "A": receta_a, "B": receta_b,
             "corte_voz": f_corte}
@@ -497,6 +509,11 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
     # su voz sigue sobre el ritmo de B hasta que B canta (lo que hace un DJ con estos edits)
     if plan["sincronizada"] and not ligero and seguro and (not forzada or plan.get("permite_voz_continua")):
         voz_continua = _voz_continua(tramo_a, tramo_b, beats_a, BEATS)
+    if voz_continua is None and plan["receta"] == "cambio_al_uno":
+        # en el «uno» de verdad, pero el ritmo se cruza en 2 compases (no de golpe en un beat)
+        receta_a, receta_b = _relevo_de_ritmo(BEATS, 8)
+        receta_a["voz"], receta_b["voz"] = _baja(0.0, 8 / BEATS), _sube(0.0, 4 / BEATS)
+        receta = {"nombre": RECETAS["cambio_al_uno"]["nombre"], "A": receta_a, "B": receta_b}
     if voz_continua is not None:
         receta, plan["receta"] = voz_continua, "voz_continua"
         RECETAS["voz_continua"]["nombre"] = voz_continua["nombre"]
