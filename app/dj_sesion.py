@@ -1067,6 +1067,15 @@ class SesionDJ:
                     ultima = float(tope)
             ana["ultima_voz_s"] = ultima
         else:
+            # si en ese final instrumental queda una frase corta (1 a 1,5 s), el relevo va justo después
+            # de ella: la canción suena más y el cambio no queda sin voz (2/12: «Chupense La Plata (Intro
+            # Pitbull)» canta al comienzo, dice una frase a los 79 s y sigue 31 s de música; el final no
+            # se podía buscar más atrás y quedaban 24 s sin voz)
+            frases = [f for i, f in dj_motor.tramos_de_voz(pistas["voz"], total, r0 / SR, minimo=1.0)
+                      if f > r0 / SR + 3.0 and i < ana["fin_s"] - 2.0]
+            if frases:
+                ana["ultima_voz_s"] = float(min(frases[-1], ana["fin_s"] - 8 * 60.0 / ana["bpm"] - 1.0))
+                return
             # el final es instrumental (tech house, outros largos): se busca más atrás dónde canta por
             # última vez (hasta 3 minutos antes), así el relevo corta el instrumental y nadie queda sin
             # voz (2/12: «Latina (Tech Short)» dejaba 25 s sin voz)
@@ -1143,8 +1152,11 @@ class SesionDJ:
         medido = self._voz_en_seguido(ruta, inicio - 0.5, inicio + 90.0)
         if medido is None or medido[1] >= inicio + 85.0:
             return None
-        partes, de_corrido = self._partes_de_voz(medido, inicio)
-        if any(de_corrido(p) for p in partes):
+        partes, _de_corrido = self._partes_de_voz(medido, inicio)
+        # una parte corta que llega justo al final de lo medido puede ser otra frase suelta y no la
+        # estrofa: también se separa más (2/12: «Dale Mas (Break)» dice frases a los 15, 30 y 44 s y
+        # recién canta de corrido a los 55; el relevo se alineaba con la de los 44 y quedaban 8 s sin voz)
+        if any(p[1] - p[0] >= 6.0 for p in partes):
             return None
         return medido[1] - 2.0, inicio + 90.0
 
