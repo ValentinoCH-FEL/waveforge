@@ -706,7 +706,7 @@ class SesionDJ:
         if anticipada and anticipada.get("audio") is not None and anticipada.get("analisis") is not None:
             return anticipada["audio"], anticipada["analisis"]
         audio = dj_analisis.decodificar(cancion["ruta"])
-        analisis = dj_analisis.analisis_completo(audio)
+        analisis = dj_analisis.analisis_completo(audio, cancion.get("bpm_nombre"))
         # (el BPM de la biblioteca NO se pisa: el del análisis completo viene en escalones y el de
         # la biblioteca es el fino, el mismo con que se eligió la canción)
         return audio, analisis
@@ -893,7 +893,7 @@ class SesionDJ:
                 entrada = self._anticipado.setdefault(ruta, {"audio": None, "analisis": None, "regiones": []})
                 if entrada["audio"] is None or entrada["analisis"] is None:
                     audio = dj_analisis.decodificar(ruta)
-                    analisis = dj_analisis.analisis_completo(audio)
+                    analisis = dj_analisis.analisis_completo(audio, self.biblioteca[i].get("bpm_nombre"))
                     entrada["analisis"], entrada["audio"] = analisis, audio  # los dos juntos, ya listos
                 inicio = entrada["analisis"]["inicio_s"]
                 separar(ruta, entrada["audio"], inicio - 2.0, inicio + largo_max + 6.0)

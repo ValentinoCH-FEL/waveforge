@@ -34,7 +34,8 @@ def _completo(ruta):
     disco: en la fiesta ninguna canción tiene que analizarse en el momento."""
     try:
         audio = dj_analisis.decodificar(ruta)
-        ana = dj_analisis.analisis_completo(audio)
+        import dj_versiones
+        ana = dj_analisis.analisis_completo(audio, dj_versiones.leer(ruta).get("bpm_nombre"))
         dj_analisis.grilla_local(audio, ana["inicio_s"], ana["inicio_s"] + 60.0, ana["bpm"])
         return ruta, True, None
     except Exception as error:  # noqa: BLE001

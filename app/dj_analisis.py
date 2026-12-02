@@ -421,10 +421,29 @@ def listar_canciones(carpeta):
 
 # ---------- análisis completo (al cargar la canción para sonar) ----------
 
-def analisis_completo(audio):
+def _beats_guiados(mono, bpm_guia):
+    """Beats de toda la canción buscados alrededor de un BPM conocido (el del nombre): seguimiento
+    de librosa forzado a ese tempo, o una grilla fija en ese tempo, la que caiga mejor en los golpes."""
+    import librosa
+
+    curva = _curva_golpes(mono)
+    dur = len(mono) / SR_ANALISIS
+    bpm_fijo, fase, _c, _s = _grilla_fina(mono, bpm_guia)
+    fijos = np.arange(fase, dur, 60.0 / bpm_fijo)
+    _t, cuadros = librosa.beat.beat_track(y=mono, sr=SR_ANALISIS, hop_length=512, start_bpm=bpm_guia, tightness=400)
+    seguidos = librosa.frames_to_time(cuadros, sr=SR_ANALISIS, hop_length=512)
+    if len(seguidos) > 16 and abs(60.0 / float(np.median(np.diff(seguidos))) / bpm_guia - 1.0) < 0.04             and _calce(curva, seguidos) > _calce(curva, fijos):
+        return 60.0 / float(np.median(np.diff(seguidos))), seguidos
+    return bpm_fijo, fijos
+
+
+def analisis_completo(audio, bpm_nombre=None):
     """audio: [n, 2] a 44100 Hz. Devuelve un dict con:
     bpm, beats (segundos, todo el tema), fase (qué beat de cada 4 es el "uno"),
-    inicio_s / fin_s (dónde hay música de verdad), estable (si el tempo es fijo)."""
+    inicio_s / fin_s (dónde hay música de verdad), estable (si el tempo es fijo).
+    bpm_nombre: el BPM que puso el DJ en el nombre del archivo. Con salsa, reggaetón y perucho el
+    detector a veces cuenta 4 golpes donde hay 3 (mide 122 en vez de 92): si no coincide, la
+    grilla se vuelve a buscar alrededor del BPM del nombre."""
     from scipy.signal import resample_poly
 
     mono = resample_poly(audio.mean(axis=1), 1, SR // SR_ANALISIS).astype(np.float32)
@@ -434,6 +453,8 @@ def analisis_completo(audio):
 
     # Si el tempo es fijo (música hecha con máquina), una grilla ajustada a los golpes es mucho
     # más precisa que los beats sueltos de librosa (redondeados a ~23 ms y a veces a contratiempo).
+    if bpm_nombre and not any(abs(bpm * k / bpm_nombre - 1.0) <= 0.03 for k in (1.0, 2.0, 0.5)):
+        bpm, beats = _beats_guiados(mono, float(bpm_nombre))
     bpm_fino, primer_beat, _contraste, sobre_media = _grilla_fina(mono, bpm)
     estable = sobre_media > 4.0
     if estable:
