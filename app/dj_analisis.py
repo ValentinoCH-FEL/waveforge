@@ -276,6 +276,14 @@ VERSION_ANALISIS = 3  # subirla cuando cambie el análisis: lo guardado antes se
 def _leer_cache():
     global _cache
     if _cache is None:
+        # temporales de un guardado que se cortó (programa cerrado a la fuerza): no sirven
+        import glob
+        for viejo in glob.glob(f"{_RUTA_CACHE}.*.tmp"):
+            try:
+                if time.time() - os.path.getmtime(viejo) > 600:
+                    os.remove(viejo)
+            except OSError:
+                pass
         try:
             with open(_RUTA_CACHE, encoding="utf-8") as f:
                 _cache = json.load(f)

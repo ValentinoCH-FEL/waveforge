@@ -284,9 +284,31 @@ class SesionDJ:
         def cara_de_artista(t):
             conectores = 2 if re.search(r"(?i)\b(ft|feat|featuring|vs)\b\.?|&|,|\by\b", plano(t)) else 0
             return conectores + len(temas.get(plano(t), ()))
+        # cada pack (la firma del final: «[ Anthony Dj ]», «[JEYKI JM!X]») escribe siempre en el mismo
+        # orden: si en sus canciones claras va «Título - Artista», las dudosas también (2/12: «La
+        # Rebelion - Joe Arroyo» salía con «La Rebelion» de artista)
+        def firma(c):
+            m = re.findall(r"\[([^\]]+)\]", os.path.basename(c.get("ruta") or ""))
+            return re.sub(r"\s+", " ", m[-1]).strip().lower() if m else None
+        diferencias, al_reves = [], {}
         for c in self.biblioteca:
-            if c.get("artista") and c.get("titulo") and cara_de_artista(c["titulo"]) > cara_de_artista(c["artista"]):
+            if c.get("artista") and c.get("titulo"):
+                d = cara_de_artista(c["titulo"]) - cara_de_artista(c["artista"])
+                diferencias.append((c, d))
+                if d and firma(c):
+                    si, no = al_reves.get(firma(c), (0, 0))
+                    al_reves[firma(c)] = (si + (d > 0), no + (d < 0))
+        for c, d in diferencias:
+            si, no = al_reves.get(firma(c), (0, 0))
+            # (solo si el pack es parejo: hay DJs que mezclan los dos órdenes)
+            if d > 0 or (d == 0 and si >= 2 and no == 0):
                 c["artista"], c["titulo"] = c["titulo"], c["artista"]
+            # la versión pegada al artista («Ryan Castro (Acapella)», «[Luis Dj V!P IO]») va con el título
+            m = re.match(r"^(.*?\S)\s*((?:[\(\[][^()\[\]]*[\)\]]\s*)+)$", c.get("artista") or "")
+            if m and c.get("titulo") and re.search(
+                    r"(?i)\b(aca\w*|acp|io|intro|outro|in|clean|dirty|hype|coro|chorus|break|short|extended|"
+                    r"rework|remix|edit|live|mix|direct|perreo|funk|v!p|vip|dj|ver)\b", m.group(2)):
+                c["artista"], c["titulo"] = m.group(1), f"{c['titulo']} {m.group(2).strip()}"
 
     def _genero_de(self, carpeta, relativa):
         """El género sale de la carpeta. Con el USB ordenado como Género/Artista/canción, es la
