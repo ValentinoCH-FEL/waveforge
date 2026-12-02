@@ -1058,6 +1058,11 @@ class SesionDJ:
                             if i2 - f >= 1.0 and r0 / SR + 3.0 < f <= tope]
                 if respiros:
                     ultima = float(respiros[-1])
+                elif tope > r0 / SR + 3.0:
+                    # canta de corrido hasta el final, sin respirar: el relevo va lo más tarde que quepa
+                    # (la voz de A se corta en un compás justo cuando entra la de B; antes la acapella
+                    # de la nueva entraba sola y quedaban 7 s sin nadie)
+                    ultima = float(tope)
             ana["ultima_voz_s"] = ultima
 
     def _voz_en(self, ruta, desde_s, hasta_s):
