@@ -1098,6 +1098,31 @@ class SesionDJ:
             hasta = mas[1]
         return tramos, hasta
 
+    @staticmethod
+    def _partes_de_voz(medido, inicio):
+        """Las partes donde canta (respiros de hasta 3 s) y si alguna es «de corrido»: 6 s o más, o
+        que sigue después de lo medido."""
+        tramos = [(i, f) for i, f in medido[0] if i >= inicio - 1.0]
+        partes = []
+        for i, f in tramos:
+            if partes and i - partes[-1][1] <= 3.0:
+                partes[-1][1] = f
+            else:
+                partes.append([i, f])
+        de_corrido = lambda p: p[1] - p[0] >= 6.0 or p[1] >= medido[1] - 1.0
+        return partes, de_corrido
+
+    def _falta_ver_donde_canta(self, ruta, inicio):
+        """Lo separado de la intro no muestra dónde canta de corrido (no canta, o solo una frase suelta)
+        y se puede separar más: (desde_s, hasta_s) de lo que falta, o None."""
+        medido = self._voz_en_seguido(ruta, inicio - 0.5, inicio + 90.0)
+        if medido is None or medido[1] >= inicio + 85.0:
+            return None
+        partes, de_corrido = self._partes_de_voz(medido, inicio)
+        if any(de_corrido(p) for p in partes):
+            return None
+        return medido[1] - 2.0, inicio + 90.0
+
     def _voz_b(self, cancion_b, ana_b, suponer=True):
         """Segundo de B donde empieza a cantar (después de su intro), o None si no se sabe. Se mide en
         la voz separada; sin medir, una versión que entra cantando (Acapella...) se supone que canta
@@ -1107,22 +1132,15 @@ class SesionDJ:
         medido = self._voz_en_seguido(cancion_b["ruta"], inicio - 0.5, inicio + 90.0)
         if medido is None:
             return inicio if (suponer and cancion_b.get("entrada") == "voz") else None
-        tramos = [(i, f) for i, f in medido[0] if i >= inicio - 1.0]
-        if not tramos:
-            return None
         # donde empieza a cantar DE CORRIDO (6 s o más, con respiros de hasta 3 s): si la intro trae
         # una frase suelta («Salgo pa la calle…») y después 10 s de música, el relevo se alinea con la
-        # estrofa y no con la frase (que queda debajo de la voz de A, en silencio)
-        partes = [list(tramos[0])]
-        for i, f in tramos[1:]:
-            if i - partes[-1][1] <= 3.0:
-                partes[-1][1] = f
-            else:
-                partes.append([i, f])
+        # estrofa y no con la frase (que queda debajo de la voz de A, en silencio). Una parte que
+        # llega al final de lo medido sigue después: cuenta como de corrido (2/12: «La Entrega (Intro
+        # Salsa)» dice una frase a los 5 s y recién canta a los 42; quedaban 12 s sin voz)
+        partes, de_corrido = self._partes_de_voz(medido, inicio)
+        if not partes:
+            return None
         primera = partes[0]
-        # (una parte que llega al final de lo medido sigue después: cuenta como de corrido. 2/12: «La
-        # Entrega (Intro Salsa)» dice una frase a los 5 s y recién canta a los 42; quedaban 12 s sin voz)
-        de_corrido = lambda p: p[1] - p[0] >= 6.0 or p[1] >= medido[1] - 1.0
         if not de_corrido(primera):
             seguida = next((p for p in partes[1:] if de_corrido(p)), None)
             if seguida is not None and seguida[0] - primera[1] > 5.0:
@@ -1160,9 +1178,9 @@ class SesionDJ:
                 # si en esos 46 s no canta nadie (salsas de intro larga), también lo que sigue: el
                 # relevo sabe dónde canta sin esperar al momento de mezclar (misma ventana que
                 # _preparar_siguiente, así sirve la caché)
-                medido = self._voz_en_seguido(ruta, inicio - 0.5, inicio + 90.0)
-                if medido is not None and not medido[0] and medido[1] < inicio + 85.0:
-                    separar(ruta, entrada["audio"], medido[1] - 2.0, inicio + 90.0)
+                falta = self._falta_ver_donde_canta(ruta, inicio)
+                if falta is not None:
+                    separar(ruta, entrada["audio"], falta[0], falta[1])
                 self._envolventes(ruta)  # listo de antemano: elegirla no espera este cálculo
             self._al_evento("recomendaciones", "listo")
             # si termina con créditos hablados, el cambio va antes (ver _quitar_creditos); y el final
@@ -1523,13 +1541,15 @@ class SesionDJ:
                     i1_b = min(len(audio_b), int((ana_b["inicio_s"] + SEGUNDOS_INTRO) * SR))
                     entrada_b["regiones"].append((i0_b, i1_b, dj_motor.separar_tramo(audio_b[i0_b:i1_b])))
                     voz_b_s = self._voz_b(cancion_b, ana_b, suponer=False)
-                if voz_b_s is None and not (_rapido or self.estilo) and self.equipo.get("separar_con_ia", True)                         and (entrar_s is None or entrar_s - ahora_s > self._tiempo_preparar + 50.0):
-                    # la intro no canta en sus primeros 46 s (salsas de intro larga): se separa lo que
-                    # sigue para saber dónde canta (2/12: «Ahora Quien» dejaba 18 s sin voz)
-                    medido = self._voz_en_seguido(cancion_b["ruta"], ana_b["inicio_s"] - 0.5, ana_b["inicio_s"] + 90.0)
-                    if medido is not None and not medido[0] and medido[1] < ana_b["inicio_s"] + 85.0:
-                        i0_b = max(0, int((medido[1] - 2.0) * SR))
-                        i1_b = min(len(audio_b), int((ana_b["inicio_s"] + 90.0) * SR))
+                if not (_rapido or self.estilo) and self.equipo.get("separar_con_ia", True) \
+                        and (entrar_s is None or entrar_s - ahora_s > self._tiempo_preparar + 50.0):
+                    # la intro no canta en sus primeros 46 s (salsas de intro larga), o solo dice una
+                    # frase suelta: se separa lo que sigue para saber dónde canta de corrido (2/12:
+                    # «Ahora Quien» dejaba 18 s sin voz)
+                    falta = self._falta_ver_donde_canta(cancion_b["ruta"], ana_b["inicio_s"])
+                    if falta is not None:
+                        i0_b = max(0, int(falta[0] * SR))
+                        i1_b = min(len(audio_b), int(falta[1] * SR))
                         if i1_b - i0_b > 10 * SR:
                             entrada_b = self._anticipado.setdefault(
                                 cancion_b["ruta"], {"audio": audio_b, "analisis": ana_b, "regiones": []})
