@@ -124,6 +124,19 @@ def leer(ruta):
             "entrada": entrada, "salida": salida, "palabras": palabras}
 
 
+def _casi_contenida(a, b):
+    """Como «una está dentro de la otra», pero tolera errores de tipeo del DJ en los nombres
+    («Cachirula» / «Carichula»): las palabras que no coinciden exacto deben parecerse mucho."""
+    from difflib import SequenceMatcher
+    chica, grande = (a, b) if len(a) <= len(b) else (b, a)
+    sueltas = chica - grande
+    if not sueltas or len(sueltas) > 1 or len(chica & grande) < 3:
+        return False   # a lo más una palabra con error, y al menos 3 iguales (si no, son canciones distintas)
+    palabra = next(iter(sueltas))
+    return len(palabra) >= 5 and any(
+        SequenceMatcher(None, palabra, otra).ratio() >= 0.7 for otra in grande - chica if len(otra) >= 5)
+
+
 def agrupar(lista_palabras):
     """Grupo de cada canción: dos archivos son la misma canción si las palabras de uno están todas
     en el otro (el DJ a veces agrega o quita invitados: «Ryan Castro - Pelinegra» y «Ryan Castro,
@@ -143,12 +156,16 @@ def agrupar(lista_palabras):
     for i, a in enumerate(lista_palabras):
         if len(a) < 2:
             continue
-        rara = min(a, key=lambda p: len(indices[p]))
-        for j in indices[rara]:
+        # candidatas: las que comparten alguna de sus 3 palabras más raras (si una tiene un error de
+        # tipeo, las otras igual las encuentran)
+        candidatas = set()
+        for rara in sorted(a, key=lambda p: len(indices[p]))[:3]:
+            candidatas.update(indices[rara])
+        for j in candidatas:
             if j <= i:
                 continue
             b = lista_palabras[j]
-            if len(b) >= 2 and (a <= b or b <= a):
+            if len(b) >= 2 and (a <= b or b <= a or _casi_contenida(a, b)):
                 padre[raiz(i)] = raiz(j)
     return [raiz(i) for i in range(len(lista_palabras))]
 

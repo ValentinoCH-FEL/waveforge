@@ -60,6 +60,16 @@ def registrar_error(donde, detalle):
         pass
 
 
+def _registrar_error(texto):
+    """Los errores de los hilos del DJ van a errores.log (con pythonw no hay consola donde verlos)."""
+    try:
+        os.makedirs(dj_analisis.CARPETA_DATOS, exist_ok=True)
+        with open(os.path.join(dj_analisis.CARPETA_DATOS, "errores.log"), "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%dT%H:%M:%S") + "  " + texto + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def salidas_de_audio(refrescar=False):
     """[(id, nombre)] de las salidas de audio estéreo del equipo (sin repetirlas por cada driver).
     refrescar: vuelve a buscar dispositivos (un parlante Bluetooth que se conectó recién). Solo
@@ -423,10 +433,11 @@ class SesionDJ:
         """Qué canciones pueden sonar todavía: ninguna versión de una canción que ya sonó (ni de
         la que suena) se repite en la sesión."""
         grupo = lambda i: self.biblioteca[i].get("grupo", ("i", i))
-        usados = {grupo(i) for i in self._sonadas if i < len(self.biblioteca)}
+        sonadas = set(tuple(self._sonadas))   # copia: otro hilo (copiloto, «Mezclar ya») la cambia
+        usados = {grupo(i) for i in sonadas if i < len(self.biblioteca)}
         if actual is not None:
             usados.add(grupo(actual))
-        return lambda i: i != actual and i not in self._sonadas and grupo(i) not in usados
+        return lambda i: i != actual and i not in sonadas and grupo(i) not in usados
 
     def _elegir(self, actual, bpm_actual):
         """La siguiente canción, con criterio de DJ: respeta el plan (género y duración), y dentro
@@ -493,6 +504,7 @@ class SesionDJ:
                 razones.append(f"{c['bpm']:.0f} BPM ({cambio:+.0f} %)" +
                                (" · doble/mitad de tempo" if paso_a != paso_b else ""))
             else:
+                puntaje -= 4.0                                                          # no se puede encimar: casi nunca
                 razones.append(f"{c['bpm']:.0f} BPM: tempo muy distinto (corte con eco)")
             if dj_analisis.camelot_compatibles(cancion_actual["camelot"] or "", c["camelot"] or ""):
                 puntaje += 0.6                                                          # tonalidad compatible
@@ -728,11 +740,51 @@ class SesionDJ:
             return
 
         while not parar.is_set():
+            try:
+                seguir = self._una_cancion(indice, audio_a, ana_a, tramo_a, parar)
+            except Exception:  # noqa: BLE001
+                import traceback
+                _registrar_error("DJ: error en la sesión (se sigue con lo que suena)\n" + traceback.format_exc())
+                time.sleep(1.0)
+                seguir = self._lo_que_suena(parar)
+            if seguir is None:
+                break
+            indice, audio_a, ana_a, tramo_a = seguir
+            self.siguiente, self.mensaje = None, ""  # ya sonó: lo de la mezcla anterior no sigue en pantalla
+        self.siguiente = None
+        if not parar.is_set():
+            self.mensaje = "No quedan más canciones para mezclar."
+            self._al_evento("estado", "")
+
+    def _lo_que_suena(self, parar):
+        """Tras un error: la canción que está sonando (o la que viene en cola) pasa a ser «la actual».
+        Si no suena nada, arranca la siguiente recomendada para que la fiesta no se corte."""
+        with self._candado:
+            tramo = next((t for t in self._tramos if t["tipo"] == "cancion" and t.get("analisis") is not None), None)
+        if tramo is None and not parar.is_set():
+            ultimo = self._actual[0] if self._actual else None
+            indice = self._elegir(ultimo, self.biblioteca[ultimo]["bpm"] if ultimo is not None else None)
+            if indice is None:
+                return None
+            audio, ana = self._cargar(indice)
+            tramo = self._tramo_cancion(indice, audio, desde=int(ana["inicio_s"] * SR))
+            tramo["analisis"] = ana
+            with self._candado:
+                self._tramos.append(tramo)
+            self._sonadas.add(indice)
+        if tramo is None:
+            return None
+        return tramo["indice"], tramo["audio"], tramo["analisis"], tramo
+
+    def _una_cancion(self, indice, audio_a, ana_a, tramo_a, parar):
+        """Una vuelta del DJ: mientras suena A, prepara el cambio (automático o el que pidas) y espera
+        a que entre la siguiente. Devuelve (indice, audio, analisis, tramo) de la nueva, o None."""
+        if True:
             self._actual = (indice, audio_a, ana_a, tramo_a)
             self._al_evento("recomendaciones", "")
             # solo se guarda lo de la canción actual; lo de las demás se vuelve a anticipar
             actual_ruta = self.biblioteca[indice]["ruta"]
-            self._anticipado = {r: v for r, v in self._anticipado.items() if r == actual_ruta}
+            self._anticipado = {r: v for r, v in list(self._anticipado.items()) if r == actual_ruta}
             self._anticipando = True
             threading.Thread(target=self._anticipar, args=(tramo_a, parar), daemon=True).start()
             # primero se anticipa (recomendadas y puntos); la mezcla automática espera, salvo que
@@ -754,13 +806,21 @@ class SesionDJ:
                 tramo_b = self._preparar_siguiente(indice, audio_a, ana_a, tramo_a, parar,
                                                    indice_b=pedido.get("indice"), entrar_s=pedido.get("entrar_s"))
             if tramo_b is None:
-                break
+                return None
             # esperar a que B sea lo que suena; ahí A ya no se necesita y se descarta. Mientras
             # tanto, si el DJ elige otra canción o dónde cambiar (copiloto), la mezcla se rehace.
             while not parar.is_set():
                 with self._candado:
                     actual = self._tramos[0] if self._tramos else None
-                if actual is tramo_b or actual is None:
+                if actual is tramo_b:
+                    break
+                if actual is None:   # se acabó todo lo que había en cola: que B suene igual
+                    with self._candado:
+                        if not self._tramos:
+                            self._tramos = [tramo_b]
+                    break
+                if actual is not tramo_a and actual["tipo"] == "cancion" and actual.get("analisis") is not None:
+                    tramo_b = actual   # entró otra (la cola cambió mientras tanto): se sigue con esa
                     break
                 if self._ya is not None:  # «Mezclar ya» puso otra canción en cola: esa es la que sigue
                     tramo_b, self._ya, self._pedido = self._ya, None, None
@@ -777,12 +837,9 @@ class SesionDJ:
                         tramo_b = nuevo
                 time.sleep(0.3)
             self._pedido = None
-            indice, audio_a, ana_a, tramo_a = tramo_b["indice"], tramo_b["audio"], tramo_b["analisis"], tramo_b
-            self.siguiente, self.mensaje = None, ""  # ya sonó: lo de la mezcla anterior no sigue en pantalla
-        self.siguiente = None
-        if not parar.is_set():
-            self.mensaje = "No quedan más canciones para mezclar."
-            self._al_evento("estado", "")
+            if parar.is_set():
+                return None
+            return tramo_b["indice"], tramo_b["audio"], tramo_b["analisis"], tramo_b
 
     def _anticipar(self, tramo_a, parar):
         """Mientras suena una canción, deja hecho lo lento (decodificar, analizar y separar con

@@ -475,7 +475,28 @@ class AppEstudioAudio:
         self.pestanas.select(self.editor)
 
 
+def _anotar_errores_de_hilos():
+    """Con pythonw no hay consola: un error en un hilo de fondo (el DJ, el copiloto) se perdería."""
+    import threading
+    import traceback
+
+    def anotar(args):
+        if args.exc_type is SystemExit:
+            return
+        texto = "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+        try:
+            carpeta = os.path.join(os.path.expanduser("~"), ".waveforge")
+            os.makedirs(carpeta, exist_ok=True)
+            with open(os.path.join(carpeta, "errores.log"), "a", encoding="utf-8") as f:
+                f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}  ERROR EN EL HILO "
+                        f"{getattr(args.thread, 'name', '?')}:{os.linesep}{texto}{os.linesep}")
+        except OSError:
+            pass
+    threading.excepthook = anotar
+
+
 def main():
+    _anotar_errores_de_hilos()
     root = tk.Tk()
     AppEstudioAudio(root)
     root.mainloop()

@@ -20,7 +20,8 @@ from dj_analisis import SR
 
 BEATS = 32                    # largo de la transición: 8 compases
 BEATS_CORTO = 16              # transición corta cuando el ritmo no calza seguro: 4 compases
-MAX_DIFERENCIA_TEMPO = 0.06   # hasta ±6 % se igualan los tempos; más que eso, corte limpio con eco
+MAX_DIFERENCIA_TEMPO = 0.10   # hasta ±10 % se igualan los tempos (como el pitch de un DJ); más, corte con eco
+# medido con tus cambios (1/12): con 99→90 BPM, estirando el tempo los golpes caen juntos
 NOTA_SEGURA = 1.4             # nota del juez desde la que el ritmo calza seguro (para encimar canciones completas)
 NOTA_MINIMA = 1.2             # por debajo, ni se sincroniza: corte limpio
 SEGUNDOS_VUELTA = 8.0         # lo que tarda B en volver a su velocidad original
@@ -173,7 +174,13 @@ def planear(ana_a, ana_b, rng, pesos=None, beats=BEATS, salir_s=None, entrar_s=N
     sincronizada = diferencia <= MAX_DIFERENCIA_TEMPO and sincronizar
     if not sincronizada:
         paso_a = paso_b = 1
-    elif nota is not None and nota < NOTA_SEGURA:
+    elif diferencia > 0.06:
+        # tempos bastante distintos: estirados calzan, pero en una mezcla larga se van corriendo de
+        # a poco (medido: 64 beats se desfasan, 16 no). Mezcla corta, de 4 compases
+        beats = min(beats, 16)
+    elif diferencia > 0.03:
+        beats = min(beats, 32)
+    if sincronizada and nota is not None and nota < NOTA_SEGURA:
         # el ritmo calza, pero no seguro: las grillas se van corriendo con los compases, así que
         # la mezcla dura poco (4 compases) para que no alcance a desfasarse
         beats = min(beats, BEATS_CORTO)
