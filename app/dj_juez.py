@@ -70,7 +70,7 @@ def _vector(local_a, local_b, propia_b, hipotesis, meta_a, meta_b):
     return fila
 
 
-def candidatos(audio_a, ana_a, audio_b, ana_b, meta_a=None, meta_b=None, salir_s=None):
+def candidatos(audio_a, ana_a, audio_b, ana_b, meta_a=None, meta_b=None, salir_s=None, hasta_b=None):
     """Mide el ritmo del final de A y del inicio de B, y arma las lecturas posibles de B:
     0 = su propio tempo; 1, 2, 0.5 = forzado al tempo de A (o su doble o su mitad).
     Devuelve (local_a, [(local_b, caracteristicas), ...]). Solo opciones que se pueden sincronizar,
@@ -85,7 +85,9 @@ def candidatos(audio_a, ana_a, audio_b, ana_b, meta_a=None, meta_b=None, salir_s
     g = dj_analisis.grilla_local(audio_a, fin_a - 60.0, fin_a + 0.5, bpm_a)
     local_a.update(g)
 
-    desde_b, hasta_b = ana_b["inicio_s"], ana_b["inicio_s"] + 60.0
+    # B: 60 s desde su inicio, o hasta hasta_b si es más (la nueva canta tarde: el relevo salta su intro)
+    desde_b = ana_b["inicio_s"]
+    hasta_b = max(desde_b + 60.0, hasta_b or 0.0)
     propia = dict(ana_b)
     propia.update(dj_analisis.grilla_local(audio_b, desde_b, hasta_b, bpm_b))
     opciones = [(propia, _vector(local_a, propia, propia, 0.0, meta_a, meta_b))]

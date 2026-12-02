@@ -1054,8 +1054,10 @@ class SesionDJ:
             # respiro donde quepa (1 s o más sin voz). Antes no cabía y quedaban 11 s sin nadie
             tope = ana["fin_s"] - 8 * 60.0 / ana["bpm"] - 1.0
             if ultima > tope:
+                # (hasta 40 s antes: «La Curita» respiraba recién 67 s antes del final y se perdía
+                # su último minuto; más lejos, mejor cortar la voz en un compás)
                 respiros = [f for (_i, f), (i2, _f) in zip(cantos, cantos[1:])
-                            if i2 - f >= 1.0 and r0 / SR + 3.0 < f <= tope]
+                            if i2 - f >= 1.0 and max(r0 / SR + 3.0, tope - 40.0) < f <= tope]
                 if respiros:
                     ultima = float(respiros[-1])
                 elif tope > r0 / SR + 3.0:
@@ -1077,13 +1079,32 @@ class SesionDJ:
                 return dj_motor.tramos_de_voz(pistas["voz"][a2 - r0:b - r0], total, a2 / SR), b / SR
         return None
 
+    def _voz_en_seguido(self, ruta, desde_s, hasta_s):
+        """Como _voz_en, pero si lo separado está en partes seguidas (la intro y lo que sigue), las
+        junta: ([(inicio_s, fin_s)], hasta dónde se sabe) o None."""
+        medido = self._voz_en(ruta, desde_s, hasta_s)
+        if medido is None:
+            return None
+        tramos, hasta = list(medido[0]), medido[1]
+        while hasta < hasta_s - 1.0:
+            mas = self._voz_en(ruta, hasta - 2.0, hasta_s)
+            if mas is None or mas[1] <= hasta + 1.0:
+                break
+            for i, f in mas[0]:
+                if tramos and i <= tramos[-1][1] + 0.25:
+                    tramos[-1] = (tramos[-1][0], max(tramos[-1][1], f))
+                elif not tramos or i > tramos[-1][1]:
+                    tramos.append((i, f))
+            hasta = mas[1]
+        return tramos, hasta
+
     def _voz_b(self, cancion_b, ana_b, suponer=True):
         """Segundo de B donde empieza a cantar (después de su intro), o None si no se sabe. Se mide en
         la voz separada; sin medir, una versión que entra cantando (Acapella...) se supone que canta
         de entrada (suponer=False: no se supone). Medido el 2/12: «Supreme (Acapella...)» recién
         canta a los 17 s y el relevo, supuesto en 0 s, dejaba 17 s sin voz."""
         inicio = float(ana_b["inicio_s"])
-        medido = self._voz_en(cancion_b["ruta"], inicio - 0.5, inicio + 45.0)
+        medido = self._voz_en_seguido(cancion_b["ruta"], inicio - 0.5, inicio + 90.0)
         if medido is None:
             return inicio if (suponer and cancion_b.get("entrada") == "voz") else None
         tramos = [(i, f) for i, f in medido[0] if i >= inicio - 1.0]
@@ -1136,6 +1157,12 @@ class SesionDJ:
                 # la misma ventana que usa _preparar_siguiente: lo separado queda en la caché de
                 # disco con la misma huella y sirve las dos veces (y la próxima noche)
                 separar(ruta, entrada["audio"], inicio - 2.0, inicio + SEGUNDOS_INTRO)
+                # si en esos 46 s no canta nadie (salsas de intro larga), también lo que sigue: el
+                # relevo sabe dónde canta sin esperar al momento de mezclar (misma ventana que
+                # _preparar_siguiente, así sirve la caché)
+                medido = self._voz_en_seguido(ruta, inicio - 0.5, inicio + 90.0)
+                if medido is not None and not medido[0] and medido[1] < inicio + 85.0:
+                    separar(ruta, entrada["audio"], medido[1] - 2.0, inicio + 90.0)
                 self._envolventes(ruta)  # listo de antemano: elegirla no espera este cálculo
             self._al_evento("recomendaciones", "listo")
             # si termina con créditos hablados, el cambio va antes (ver _quitar_creditos); y el final
@@ -1496,6 +1523,18 @@ class SesionDJ:
                     i1_b = min(len(audio_b), int((ana_b["inicio_s"] + SEGUNDOS_INTRO) * SR))
                     entrada_b["regiones"].append((i0_b, i1_b, dj_motor.separar_tramo(audio_b[i0_b:i1_b])))
                     voz_b_s = self._voz_b(cancion_b, ana_b, suponer=False)
+                if voz_b_s is None and not (_rapido or self.estilo) and self.equipo.get("separar_con_ia", True)                         and (entrar_s is None or entrar_s - ahora_s > self._tiempo_preparar + 50.0):
+                    # la intro no canta en sus primeros 46 s (salsas de intro larga): se separa lo que
+                    # sigue para saber dónde canta (2/12: «Ahora Quien» dejaba 18 s sin voz)
+                    medido = self._voz_en_seguido(cancion_b["ruta"], ana_b["inicio_s"] - 0.5, ana_b["inicio_s"] + 90.0)
+                    if medido is not None and not medido[0] and medido[1] < ana_b["inicio_s"] + 85.0:
+                        i0_b = max(0, int((medido[1] - 2.0) * SR))
+                        i1_b = min(len(audio_b), int((ana_b["inicio_s"] + 90.0) * SR))
+                        if i1_b - i0_b > 10 * SR:
+                            entrada_b = self._anticipado.setdefault(
+                                cancion_b["ruta"], {"audio": audio_b, "analisis": ana_b, "regiones": []})
+                            entrada_b["regiones"].append((i0_b, i1_b, dj_motor.separar_tramo(audio_b[i0_b:i1_b])))
+                            voz_b_s = self._voz_b(cancion_b, ana_b, suponer=False)
                 if voz_b_s is None and not (_rapido or self.estilo):
                     voz_b_s = self._voz_b(cancion_b, ana_b)   # sin medir (no dio el tiempo): se supone
                 # desde cuándo puede empezar la mezcla: lo que falta para armarla, contado DESPUÉS de
@@ -1516,7 +1555,8 @@ class SesionDJ:
                 caracteristicas, nota_juez = None, None
                 try:
                     fin_a, opciones = dj_juez.candidatos(audio_a, ana_a, audio_b, ana_b,
-                                                         self.biblioteca[indice], cancion_b, salir_s)
+                                                         self.biblioteca[indice], cancion_b, salir_s,
+                                                         hasta_b=None if voz_b_s is None else voz_b_s + 25.0)
                     ini_b, nota_juez = dj_juez.elegir(fin_a, opciones)
                     caracteristicas = next(c for o, c in opciones if o is ini_b)
                 except Exception:  # noqa: BLE001
@@ -1720,7 +1760,8 @@ class SesionDJ:
         salir_ya = entrar + (SALIR_TRAS_RELEVO * 60.0 / ana_a["bpm"] + 3.0 if voz_b_s is not None else 52.0)
         try:  # el ritmo, medido fino donde se mezcla: si de verdad calza
             la, opciones = dj_juez.candidatos(audio_a, ana_a, audio_b, ana_b, self.biblioteca[indice_a],
-                                              self.biblioteca[indice_b], salir_s=salir_ya)
+                                              self.biblioteca[indice_b], salir_s=salir_ya,
+                                              hasta_b=None if voz_b_s is None else voz_b_s + 25.0)
             lb, _nota = dj_juez.elegir(la, opciones)
         except Exception:  # noqa: BLE001
             la, lb = ana_a, ana_b
