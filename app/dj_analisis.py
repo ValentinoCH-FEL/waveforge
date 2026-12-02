@@ -230,8 +230,10 @@ def grilla_local(audio, desde_s, hasta_s, bpm_aprox):
     _t, cuadros = librosa.beat.beat_track(onset_envelope=onset, sr=SR_ANALISIS, hop_length=hop,
                                           start_bpm=bpm_fijo, tightness=300)
     seguidos = librosa.frames_to_time(cuadros, sr=SR_ANALISIS, hop_length=hop)
-    # el seguimiento sirve solo si mantiene el mismo pulso (no saltó a doble o mitad)
-    usar_seguidos = (len(seguidos) > 16 and
+    # el seguimiento sirve solo si mantiene el mismo pulso (no saltó a doble o mitad) y cubre casi
+    # todo el tramo (en un break tranquilo deja de marcar: «The Dead Dance» quedaba con 11 s de grilla
+    # en vez de 60 y la mezcla no cabía)
+    usar_seguidos = (len(seguidos) > 16 and seguidos[-1] - seguidos[0] >= 0.8 * dur - 2.0 and
                      abs(np.median(np.diff(seguidos)) * bpm_fijo / 60.0 - 1.0) < 0.04 and
                      _calce(curva, seguidos) > _calce(curva, fijos) * 1.05)
     beats = seguidos if usar_seguidos else fijos
@@ -604,7 +606,7 @@ def _cache_disco(tipo):
 
 
 analisis_completo = _cache_disco("completo")(analisis_completo)
-grilla_local = _cache_disco("grilla")(grilla_local)
+grilla_local = _cache_disco("grilla2")(grilla_local)   # grilla2: la grilla cubre todo el tramo (2/12)
 
 
 def limpiar_cache_disco():
