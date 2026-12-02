@@ -1066,6 +1066,31 @@ class SesionDJ:
                     # de la nueva entraba sola y quedaban 7 s sin nadie)
                     ultima = float(tope)
             ana["ultima_voz_s"] = ultima
+        else:
+            # el final es instrumental (tech house, outros largos): se busca más atrás dónde canta por
+            # última vez (hasta 3 minutos antes), así el relevo corta el instrumental y nadie queda sin
+            # voz (2/12: «Latina (Tech Short)» dejaba 25 s sin voz)
+            hasta = r0 + 2 * SR
+            for _vuelta in range(2):
+                desde_atras = max(int((ana["inicio_s"] + 20.0) * SR), hasta - 92 * SR)
+                if hasta - desde_atras < 20 * SR:
+                    return
+                atras, a = None, desde_atras
+                while a < hasta - SR:
+                    if not sigue() or not esperar_turno():
+                        return
+                    b = min(hasta, a + 32 * SR)
+                    atras = _empalmar(atras, (a, b, dj_motor.separar_tramo(audio[a:b])))
+                    if b >= hasta:
+                        break
+                    a = b - 2 * SR
+                entrada["regiones"].append(atras)
+                q0, _q1, p = atras
+                cantos = dj_motor.tramos_de_voz(p["voz"], sum(p[s] for s in dj_motor.STEMS), q0 / SR)
+                if cantos:
+                    ana["ultima_voz_s"] = float(cantos[-1][1])
+                    return
+                hasta = q0 + 2 * SR
 
     def _voz_en(self, ruta, desde_s, hasta_s):
         """Dónde canta alguien entre desde_s y hasta_s, según lo ya separado con la IA:
