@@ -82,9 +82,15 @@ def _texto_de_edicion(resto):
     return _plano(" ".join(partes))
 
 
+def normalizar_base(base):
+    """Algunos packs marcan la versión con guiones bajos («Joe Arroyo _Clean_», «_IO_»): se pasa
+    a paréntesis, como los demás, para que no se confunda con el nombre de la canción."""
+    return re.sub(r"(^|\s)_([A-Za-z][^_]{0,24})_(?=\s|$)", r"\1(\2)", base)
+
+
 def leer(ruta):
     """{bpm_nombre, bpm_salida, etiquetas, version, entrada, salida, palabras} de un archivo."""
-    base = os.path.splitext(os.path.basename(ruta))[0]
+    base = normalizar_base(os.path.splitext(os.path.basename(ruta))[0])
     bpms, resto = _bpms(base)
     edicion = _texto_de_edicion(resto)
     etiquetas = {clave for clave, patron, _ in _ETIQUETAS if re.search(patron, edicion)}

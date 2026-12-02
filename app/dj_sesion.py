@@ -156,6 +156,7 @@ class SesionDJ:
 
     def cargar_carpeta(self, carpeta):
         self._generacion += 1
+        self._sonadas = set()   # música nueva: nada sonó todavía
         self._tiene_subcarpetas = {}
         self._escala_timbre = None
         self.carpeta = carpeta
@@ -606,7 +607,7 @@ class SesionDJ:
         if self.equipo.get("separar_con_ia", True):
             import dj_trabajador
             dj_trabajador.precargar()  # la IA se carga en su propio proceso mientras empieza a sonar
-        self._sonadas = set()
+        # lo que ya sonó esta noche NO se olvida al cambiar de género o reiniciar: solo al cambiar de música
         self._bloque, self._bloque_inicio, self._bloque_canciones = 0, time.time(), 0
         self._bloque_de = {}
         self._racha, self._racha_objetivo = 0, int(self._rng.integers(3, 6))

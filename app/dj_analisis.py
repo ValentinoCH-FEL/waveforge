@@ -108,8 +108,8 @@ def partir_guiones(texto):
 
 def de_nombre(ruta):
     """(artista, título) sacados del nombre del archivo: "03 - Artista - Título.mp3"."""
-    base = os.path.splitext(os.path.basename(ruta))[0]
     import dj_versiones
+    base = dj_versiones.normalizar_base(os.path.splitext(os.path.basename(ruta))[0])
     _bpm, base = dj_versiones._bpms(base)      # "095. Artista - ..." / "[128] - ...": el tempo no es nombre
     partes = [x.strip() for x in partir_guiones(base) if x.strip()]
     if partes and partes[0].isdigit():
