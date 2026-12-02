@@ -445,10 +445,34 @@ def _alinear_voces(ana_a, ana_b, j0, beats, paso_a, paso_b, sincronizada, cambio
     return i0, j0 + max(0, voz_b - 4) * paso_b, 1.0, largo
 
 
-def _loop_que_se_achica(audio_a, a0, beats_a, n):
+def _compas_para_loop(audio_a, beats, i0):
+    """Muestra donde empieza el compás que repite el loop: el de la transición, salvo que traiga un
+    break (casi silencio) y uno de los dos anteriores suene bastante más parejo (2/12: «Pa Las
+    Girlas» repetía un compás con 1,5 s en silencio y el loop sonaba 15 dB más bajo)."""
+    def lo_mas_bajo(i):
+        if i < 0 or i + 4 >= len(beats):
+            return None
+        trozo = audio_a[int(beats[i] * SR):int(beats[i + 4] * SR)]
+        paso = SR // 4
+        k = len(trozo) // paso
+        if k < 4:
+            return None
+        rms = np.square(trozo[:k * paso].astype(np.float32)).reshape(k, paso, -1).mean(axis=(1, 2))
+        return 10.0 * np.log10(float(rms.min()) + 1e-9)
+    propio = lo_mas_bajo(i0)
+    mejor = i0
+    for i in (i0 - 4, i0 - 8):
+        nivel = lo_mas_bajo(i)
+        if propio is not None and nivel is not None and nivel > propio + 6.0                 and (mejor == i0 or nivel > lo_mas_bajo(mejor)):
+            mejor = i
+    return int(round(beats[mejor] * SR))
+
+
+def _loop_que_se_achica(audio_a, a0, beats_a, n, fuente=None):
     """El audio del loop: el primer compás de la transición se repite cada vez más corto
     (TRAMOS_LOOP), siempre arrancando en el «uno», y cada tramo más filtrado (sin graves) y un
-    poco más fuerte. beats_a: beats de A relativos a a0 (en muestras). Devuelve [n, 2]."""
+    poco más fuerte. beats_a: beats de A relativos a a0 (en muestras). fuente: muestra de A donde
+    empieza el compás que se repite (por defecto, el primero de la transición). Devuelve [n, 2]."""
     from scipy.signal import butter, sosfilt
 
     total = len(beats_a) - 1
@@ -462,7 +486,8 @@ def _loop_que_se_achica(audio_a, a0, beats_a, n):
         cuanto = min(destino1, n) - destino0
         if cuanto <= 0:
             break
-        trozo = audio_a[a0 + int(beats_a[0]):a0 + int(beats_a[0]) + cuanto].astype(np.float32).copy()
+        desde = a0 + int(beats_a[0]) if fuente is None else fuente
+        trozo = audio_a[desde:desde + cuanto].astype(np.float32).copy()
         if len(trozo) < cuanto:
             break
         avance = k / (len(TRAMOS_LOOP) - 1)    # 0 al empezar, 1 en el último tramo
@@ -724,8 +749,11 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
                                           (total_b - tramo_b["voz"])[mitad:], fraccion, BEATS)
     plan["igualar_bandas"] = bandas
     mezcla += parte_a + voz_a
+    fuente_loop = None
     if receta.get("loop"):   # B entra entera justo después, en el «uno»
-        mezcla += _loop_que_se_achica(audio_a, a0, beats_a, n) * ganancia_a
+        fuente_loop = _compas_para_loop(audio_a, ana_a["beats"], plan["i0"])
+        plan["compas_loop"] = round((fuente_loop - a0) / SR, 2)   # 0 = el de la transición
+        mezcla += _loop_que_se_achica(audio_a, a0, beats_a, n, fuente_loop) * ganancia_a
 
     if "eco" in receta:  # el último beat de A antes del corte se repite, cada vez más bajo
         corte = int(np.interp(receta["eco"], np.linspace(0, 1, BEATS + 1), beats_a))
@@ -764,6 +792,10 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
         if receta.get("loop"):
             solo_voz = np.zeros((a0 + n + SR, 2), dtype=np.float32)
             solo_voz[a0:a0 + n] = tramo_a["voz"]
-            voces = voces + _loop_que_se_achica(solo_voz, a0, beats_a, n) * ganancia_a
+            if fuente_loop is not None and fuente_loop < a0:
+                antes = _de_regiones(plan.get("regiones_a"), fuente_loop, a0)
+                if antes is not None:
+                    solo_voz[fuente_loop:a0] = antes["voz"]
+            voces = voces + _loop_que_se_achica(solo_voz, a0, beats_a, n, fuente_loop) * ganancia_a
         resultado["voz"] = voces
     return resultado
