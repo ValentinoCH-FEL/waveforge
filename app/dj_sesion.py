@@ -1026,7 +1026,17 @@ class SesionDJ:
         if len(secciones) > 1 and secciones[-1][1] - secciones[-1][0] < 4.0                 and secciones[-1][0] - secciones[-2][1] > 4.0:
             secciones.pop()
         if secciones and secciones[-1][1] > r0 / SR + 3.0:
-            ana["ultima_voz_s"] = float(secciones[-1][1])
+            ultima = float(secciones[-1][1])
+            # el relevo necesita ~2 compases de música de A después de su voz: si A canta casi hasta el
+            # final (2/12: acapellas que cantan hasta el último segundo), el relevo va en su último
+            # respiro donde quepa (1 s o más sin voz). Antes no cabía y quedaban 11 s sin nadie
+            tope = ana["fin_s"] - 8 * 60.0 / ana["bpm"] - 1.0
+            if ultima > tope:
+                respiros = [f for (_i, f), (i2, _f) in zip(cantos, cantos[1:])
+                            if i2 - f >= 1.0 and r0 / SR + 3.0 < f <= tope]
+                if respiros:
+                    ultima = float(respiros[-1])
+            ana["ultima_voz_s"] = ultima
 
     def _voz_en(self, ruta, desde_s, hasta_s):
         """Dónde canta alguien entre desde_s y hasta_s, según lo ya separado con la IA:
