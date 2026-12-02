@@ -1094,8 +1094,11 @@ class SesionDJ:
             else:
                 partes.append([i, f])
         primera = partes[0]
-        if primera[1] - primera[0] < 6.0:
-            seguida = next((p for p in partes[1:] if p[1] - p[0] >= 6.0), None)
+        # (una parte que llega al final de lo medido sigue después: cuenta como de corrido. 2/12: «La
+        # Entrega (Intro Salsa)» dice una frase a los 5 s y recién canta a los 42; quedaban 12 s sin voz)
+        de_corrido = lambda p: p[1] - p[0] >= 6.0 or p[1] >= medido[1] - 1.0
+        if not de_corrido(primera):
+            seguida = next((p for p in partes[1:] if de_corrido(p)), None)
             if seguida is not None and seguida[0] - primera[1] > 5.0:
                 return seguida[0]
         return primera[0]
