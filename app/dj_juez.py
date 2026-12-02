@@ -184,9 +184,10 @@ def elegir(local_a, opciones):
     propia = opciones[0]
     if not dj_motor.compatibles(local_a["bpm"], propia[0]["bpm"]):
         return propia[0], None
-    if _cargar() is not None:
-        return propia[0], round(nota(propia[1]), 2)
-    return propia[0], None
+    # Sin modelo entrenado (2/12): la nota es lo MEDIDO. Cuánto caen los golpes de cada canción
+    # en su propia grilla donde se mezcla (1 = al azar, más de 1,3 = en ritmo); manda la peor.
+    medidas = [x for x in (local_a.get("calce"), propia[0].get("calce")) if x is not None]
+    return propia[0], (round(float(min(medidas)), 2) if medidas else None)
 
 
 def _como_elector(pred, x, y, parejas):

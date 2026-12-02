@@ -60,6 +60,31 @@ def registrar_error(donde, detalle):
         pass
 
 
+def _empalmar(region, nueva):
+    """Une dos tramos separados con la IA que se solapan (2 s de fundido): (desde, hasta, pistas)."""
+    if region is None:
+        return nueva
+    r0, r1, viejas = region
+    n0, n1, nuevas = nueva
+    solapa = r1 - n0
+    if n1 <= r1:
+        return region
+    if solapa <= 0:
+        return nueva
+    rampa = np.linspace(0.0, 1.0, solapa, dtype=np.float32)[:, None]
+    unidas = {}
+    for k in nuevas:
+        cola = viejas[k][-solapa:] * (1.0 - rampa) + nuevas[k][:solapa] * rampa
+        unidas[k] = np.concatenate([viejas[k][:-solapa], cola, nuevas[k][solapa:]])
+    return (r0, n1, unidas)
+
+
+# el ritmo se mide fino hasta este número de beats después del final de la estrofa: el relevo dura
+# hasta 16 beats desde el «uno» que sigue a la estrofa (que puede estar 4 beats después). Con 8
+# no cabía cuando la nueva canta de entrada (Acapella) y el relevo se perdía.
+SALIR_TRAS_RELEVO = 22
+SEGUNDOS_INTRO = 46.0   # cuánto de la intro de una canción se separa por adelantado (desde 2 s antes)
+
 _RUTA_CREDITOS = os.path.join(os.path.expanduser("~"), ".waveforge", "dj_creditos.json")
 _creditos = None
 
@@ -76,9 +101,33 @@ def _leer_creditos():
     return _creditos
 
 
+_RUTA_PAREJAS = os.path.join(os.path.expanduser("~"), ".waveforge", "dj_parejas.json")
+_parejas = None
+
+
+def _pareja_probada(ruta_a, ruta_b):
+    """Si ese cambio (A → B) ya se armó y midió en las pruebas: "fluida", "aceptable" o "revisar"
+    (archivo dj_parejas.json, por nombre de archivo: sirve aunque el USB cambie de letra)."""
+    global _parejas
+    if _parejas is None:
+        try:
+            with open(_RUTA_PAREJAS, encoding="utf-8") as f:
+                _parejas = json.load(f)
+        except (OSError, ValueError):
+            _parejas = {}
+    return _parejas.get(f"{os.path.basename(ruta_a)}|{os.path.basename(ruta_b)}")
+
+
 def _guardar_creditos(datos):
+    """Guarda sumando lo que otro proceso haya guardado mientras tanto (nadie pisa a nadie)."""
     try:
-        temporal = _RUTA_CREDITOS + ".tmp"
+        try:
+            with open(_RUTA_CREDITOS, encoding="utf-8") as f:
+                for clave, valor in json.load(f).items():
+                    datos.setdefault(clave, valor)
+        except (OSError, ValueError):
+            pass
+        temporal = f"{_RUTA_CREDITOS}.{os.getpid()}.tmp"
         with open(temporal, "w", encoding="utf-8") as f:
             json.dump(datos, f, ensure_ascii=False)
         os.replace(temporal, _RUTA_CREDITOS)
@@ -436,8 +485,8 @@ class SesionDJ:
     def _aplicar_version(plan, receta, motivo, ligero):
         """Si las versiones de los archivos piden una receta (acapella que entra, IO con IO...), se
         usa esa, siempre que el ritmo calce (mezcla sincronizada) y el equipo pueda separar."""
-        if receta is None or not plan["sincronizada"]:
-            return
+        if receta is None or not plan["sincronizada"] or plan.get("voz_alineada") is not None:
+            return   # (con el relevo de voces calculado, manda el relevo: nadie queda sin voz)
         if ligero and receta not in dj_motor.RECETAS_LIGERAS:
             return
         plan["receta"], plan["forzada"], plan["motivo_version"] = receta, True, motivo
@@ -566,6 +615,13 @@ class SesionDJ:
                 razones.insert(0, razon)
             if dj_versiones.familia(c["genero"]) == dj_versiones.familia(cancion_actual["genero"])                     and c["genero"] != cancion_actual["genero"]:
                 puntaje += 0.75                                                         # género hermano (Reggaeton · X)
+            probada = _pareja_probada(cancion_actual["ruta"], c["ruta"])
+            if probada == "fluida":                                                     # ya se probó: queda fluida
+                puntaje += 0.8
+                razones.insert(0, "probada: el cambio queda fluido")
+            elif probada == "revisar":
+                puntaje -= 1.0
+                razones.append("probada: el cambio no quedó fluido")
             if azar:
                 puntaje += self._rng.uniform(0.0, 0.5)                                  # cada sesión, distinta
             lista.append({"indice": i, "puntaje": puntaje, "razones": razones, "parecido": parecido})
@@ -817,7 +873,8 @@ class SesionDJ:
             # primero se anticipa (recomendadas y puntos); la mezcla automática espera, salvo que
             # se acerque el final de la canción o el DJ elija algo
             while (self._anticipando and not parar.is_set() and self._pedido is None and self._ya is None and
-                   (min(tramo_a["fin"], ana_a["fin_s"] * SR) - tramo_a["pos"]) / SR > self._tiempo_preparar + 45.0):
+                   (min(tramo_a["fin"], ana_a["fin_s"] * SR, (ana_a.get("ultima_voz_s", 1e9) + 12.0) * SR)
+                    - tramo_a["pos"]) / SR > self._tiempo_preparar + 45.0):
                 # (fin_s, no el fin del archivo: si termina con créditos hablados, el cambio va antes)
                 time.sleep(0.5)
             tramo_b = None
@@ -934,15 +991,95 @@ class SesionDJ:
             if corte < ana["fin_s"]:
                 ana["fin_s"], ana["creditos_s"] = corte, float(inicio)
 
+    def _separar_final(self, ruta, audio, ana, sigue, esperar_turno):
+        """Los últimos 90 s de música de la canción que suena, separados apenas empieza (antes iban
+        al final de la cola). Con eso se sabe dónde termina su última estrofa (ana["ultima_voz_s"])
+        con tiempo de sobra para armar el relevo de voces."""
+        fin = int(min(len(audio), (ana["fin_s"] + 1.0) * SR))
+        desde = max(int((ana["inicio_s"] + 30.0) * SR), fin - 90 * SR)
+        if fin - desde < 20 * SR:
+            return
+        entrada = self._anticipado.setdefault(ruta, {"audio": audio, "analisis": ana, "regiones": []})
+        region, a = None, desde
+        while a < fin - SR:
+            if not sigue() or not esperar_turno():
+                return
+            b = min(fin, a + 32 * SR)
+            region = _empalmar(region, (a, b, dj_motor.separar_tramo(audio[a:b])))
+            if b >= fin:
+                break
+            a = b - 2 * SR
+        entrada["final"] = region
+        entrada["regiones"] = [r for r in entrada["regiones"] if r[0] < region[0]] + [region]
+        r0, r1, pistas = region
+        total = sum(pistas[s] for s in dj_motor.STEMS)
+        cantos = [(i, min(f, ana["fin_s"])) for i, f in dj_motor.tramos_de_voz(pistas["voz"], total, r0 / SR)
+                  if i < ana["fin_s"] - 2.0]
+        # la última estrofa de corrido (respiros de hasta 3 s): si al final queda solo un grito o
+        # una frase suelta (menos de 4 s) después de más de 4 s de música, la estrofa terminó antes
+        secciones = []
+        for i, f in cantos:
+            if secciones and i - secciones[-1][1] <= 3.0:
+                secciones[-1][1] = f
+            else:
+                secciones.append([i, f])
+        if len(secciones) > 1 and secciones[-1][1] - secciones[-1][0] < 4.0                 and secciones[-1][0] - secciones[-2][1] > 4.0:
+            secciones.pop()
+        if secciones and secciones[-1][1] > r0 / SR + 3.0:
+            ana["ultima_voz_s"] = float(secciones[-1][1])
+
+    def _voz_en(self, ruta, desde_s, hasta_s):
+        """Dónde canta alguien entre desde_s y hasta_s, según lo ya separado con la IA:
+        ([(inicio_s, fin_s)], hasta dónde se sabe) o None si esa parte no está separada."""
+        a = int(max(0.0, desde_s) * SR)
+        for r0, r1, pistas in self._anticipado.get(ruta, {}).get("regiones") or []:
+            b = min(r1, int(hasta_s * SR))
+            if r0 <= a + SR and b - max(a, r0) > 5 * SR:
+                a2 = max(a, r0)
+                total = sum(pistas[s][a2 - r0:b - r0] for s in dj_motor.STEMS)
+                return dj_motor.tramos_de_voz(pistas["voz"][a2 - r0:b - r0], total, a2 / SR), b / SR
+        return None
+
+    def _voz_b(self, cancion_b, ana_b, suponer=True):
+        """Segundo de B donde empieza a cantar (después de su intro), o None si no se sabe. Se mide en
+        la voz separada; sin medir, una versión que entra cantando (Acapella...) se supone que canta
+        de entrada (suponer=False: no se supone). Medido el 2/12: «Supreme (Acapella...)» recién
+        canta a los 17 s y el relevo, supuesto en 0 s, dejaba 17 s sin voz."""
+        inicio = float(ana_b["inicio_s"])
+        medido = self._voz_en(cancion_b["ruta"], inicio - 0.5, inicio + 45.0)
+        if medido is None:
+            return inicio if (suponer and cancion_b.get("entrada") == "voz") else None
+        tramos = [(i, f) for i, f in medido[0] if i >= inicio - 1.0]
+        if not tramos:
+            return None
+        # donde empieza a cantar DE CORRIDO (6 s o más, con respiros de hasta 3 s): si la intro trae
+        # una frase suelta («Salgo pa la calle…») y después 10 s de música, el relevo se alinea con la
+        # estrofa y no con la frase (que queda debajo de la voz de A, en silencio)
+        partes = [list(tramos[0])]
+        for i, f in tramos[1:]:
+            if i - partes[-1][1] <= 3.0:
+                partes[-1][1] = f
+            else:
+                partes.append([i, f])
+        primera = partes[0]
+        if primera[1] - primera[0] < 6.0:
+            seguida = next((p for p in partes[1:] if p[1] - p[0] >= 6.0), None)
+            if seguida is not None and seguida[0] - primera[1] > 5.0:
+                return seguida[0]
+        return primera[0]
+
+    def _fin_de_verso_medido(self, ruta, desde_s, hasta_s):
+        """Primer final de estrofa medido en la voz separada (donde la voz termina y respira) entre
+        desde_s y hasta_s, o None."""
+        medido = self._voz_en(ruta, desde_s - 10.0, hasta_s + 2.0)
+        if medido is None:
+            return None
+        return next((f for _i, f in medido[0] if desde_s <= f <= min(hasta_s, medido[1] - 1.0)), None)
+
     def _anticipar_todo(self, tramo_a, sigue, esperar_turno, separar):
         time.sleep(3.0)  # que arranque bien la canción
         indice, audio_a, ana_a = tramo_a["indice"], tramo_a["audio"], tramo_a["analisis"]
-        try:   # primero: si termina con créditos hablados, el cambio va antes (ver _quitar_creditos)
-            self._quitar_creditos(indice, audio_a, ana_a)
-        except Exception as error:  # noqa: BLE001
-            _registrar_error(f"créditos: {error}")
         ruta_a = self.biblioteca[indice]["ruta"]
-        largo_max = 2.0 * dj_motor.BEATS * 60.0 / ana_a["bpm"]  # con doble tempo, el doble de beats
         try:
             recomendadas = [r["indice"] for r in self.recomendar(3)]
             # 1) el inicio de las recomendadas (donde entran) y 2) la actual en el punto más cercano
@@ -956,9 +1093,18 @@ class SesionDJ:
                     analisis = dj_analisis.analisis_completo(audio, self.biblioteca[i].get("bpm_nombre"))
                     entrada["analisis"], entrada["audio"] = analisis, audio  # los dos juntos, ya listos
                 inicio = entrada["analisis"]["inicio_s"]
-                separar(ruta, entrada["audio"], inicio - 2.0, inicio + largo_max + 6.0)
+                # la misma ventana que usa _preparar_siguiente: lo separado queda en la caché de
+                # disco con la misma huella y sirve las dos veces (y la próxima noche)
+                separar(ruta, entrada["audio"], inicio - 2.0, inicio + SEGUNDOS_INTRO)
                 self._envolventes(ruta)  # listo de antemano: elegirla no espera este cálculo
             self._al_evento("recomendaciones", "listo")
+            # si termina con créditos hablados, el cambio va antes (ver _quitar_creditos); y el final
+            # de la actual separado ya: dónde termina su última estrofa (relevo de voces)
+            try:
+                self._quitar_creditos(indice, audio_a, ana_a)
+            except Exception as error:  # noqa: BLE001
+                _registrar_error(f"créditos: {error}")
+            self._separar_final(ruta_a, audio_a, ana_a, sigue, esperar_turno)
             # 3) la canción actual, separada de corrido y por delante de lo que suena: así cualquier
             #    punto de cambio futuro ya tiene hecho lo lento. Tramos de 30 s que se empalman con
             #    2 s de fundido; si la reproducción lo alcanza, se reinicia más adelante.
@@ -977,22 +1123,19 @@ class SesionDJ:
                     desde = region[1] - 2 * SR
                 if desde >= fin_musica - 5 * SR:
                     break
+                final = entrada.get("final")   # el final ya separado al empezar (ver _separar_final)
+                if final is not None and desde >= final[0]:
+                    if region is not None and region[1] >= final[0] + SR:
+                        entrada["regiones"] = [_empalmar(region, final)]
+                    break
                 hasta = min(len(audio_a), desde + 32 * SR)
+                if final is not None:
+                    hasta = min(hasta, final[0] + 4 * SR)
                 if not esperar_turno():
                     return
                 pistas = dj_motor.separar_tramo(audio_a[desde:hasta])
-                if region is None:
-                    region = (desde, hasta, pistas)
-                else:
-                    r0, r1, viejas = region
-                    solapa = r1 - desde
-                    rampa = np.linspace(0.0, 1.0, solapa, dtype=np.float32)[:, None]
-                    unidas = {}
-                    for k in pistas:
-                        cola = viejas[k][-solapa:] * (1.0 - rampa) + pistas[k][:solapa] * rampa
-                        unidas[k] = np.concatenate([viejas[k][:-solapa], cola, pistas[k][solapa:]])
-                    region = (r0, hasta, unidas)
-                entrada["regiones"] = [region]
+                region = _empalmar(region, (desde, hasta, pistas))
+                entrada["regiones"] = [region] + ([final] if final is not None else [])
                 self._envolventes(ruta_a)
                 # la letra de este tramo (Whisper sobre la voz ya separada): dónde termina cada verso
                 if dj_letra.disponible() and sigue():
@@ -1254,7 +1397,8 @@ class SesionDJ:
                 " (termina en acapella: su voz sobre la nueva)" if salida == "voz" else "")})
         return sorted(puntos, key=lambda p: p["segundo"])
 
-    def _preparar_siguiente(self, indice, audio_a, ana_a, tramo_a, parar, indice_b=None, entrar_s=None):
+    def _preparar_siguiente(self, indice, audio_a, ana_a, tramo_a, parar, indice_b=None, entrar_s=None,
+                            _rapido=False):
         """Elige B (o usa la que pidió el DJ), arma la transición (al final, o desde entrar_s) y la
         encola. Devuelve el tramo de B, o None si no hay más."""
         elegida = indice_b
@@ -1271,6 +1415,12 @@ class SesionDJ:
             try:
                 inicio = time.perf_counter()
                 audio_b, ana_b = self._cargar(indice_b)
+                # a la vista ya: el deck B dibuja su onda apenas está cargada (no al terminar la mezcla)
+                entrada_vista = self._anticipado.setdefault(cancion_b["ruta"], {"audio": None, "analisis": None,
+                                                                                 "regiones": []})
+                if entrada_vista.get("audio") is None:
+                    entrada_vista["audio"], entrada_vista["analisis"] = audio_b, ana_b
+                self._al_evento("estado", "")
                 pesos, beats, salir_s = pesos_recetas(), dj_motor.BEATS, None
                 if self.estilo:  # mezclar como el DJ del que se aprendió
                     beats = self.estilo["beats_motor"]
@@ -1292,6 +1442,35 @@ class SesionDJ:
                     # la medición fina del ritmo cubre 60 s que terminan en salir_s: tiene que incluir
                     # el punto elegido (si la mezcla es más larga, planear() la acorta para que quepa)
                     salir_s = entrar_s + min(2.0 * beats * 60.0 / ana_a["bpm"], 50.0) + 3.0
+                # RELEVO DE VOCES (nunca queda sin nadie cantando): B canta justo cuando A termina su
+                # estrofa. Automático: al final de la última estrofa de A. Si el DJ eligió un punto,
+                # ahí canta la nueva (su intro arranca antes, debajo de la voz de A).
+                ahora_s = tramo_a["pos"] / SR
+                voz_b_s = None if (_rapido or self.estilo) else self._voz_b(cancion_b, ana_b, suponer=False)
+                if voz_b_s is None and not (_rapido or self.estilo) and self.equipo.get("separar_con_ia", True) \
+                        and (entrar_s is None or entrar_s - ahora_s > self._tiempo_preparar + 25.0):
+                    # B no estaba anticipada: se separa su intro primero (preparar() la reutiliza)
+                    entrada_b = self._anticipado.setdefault(cancion_b["ruta"], {"audio": audio_b, "analisis": ana_b,
+                                                                                "regiones": []})
+                    i0_b = max(0, int((ana_b["inicio_s"] - 2.0) * SR))
+                    i1_b = min(len(audio_b), int((ana_b["inicio_s"] + SEGUNDOS_INTRO) * SR))
+                    entrada_b["regiones"].append((i0_b, i1_b, dj_motor.separar_tramo(audio_b[i0_b:i1_b])))
+                    voz_b_s = self._voz_b(cancion_b, ana_b, suponer=False)
+                if voz_b_s is None and not (_rapido or self.estilo):
+                    voz_b_s = self._voz_b(cancion_b, ana_b)   # sin medir (no dio el tiempo): se supone
+                # desde cuándo puede empezar la mezcla: lo que falta para armarla, contado DESPUÉS de
+                # separar la intro de B (con lo lento hecho, ~20 s; si no, lo que tarda en este equipo)
+                ahora_s = tramo_a["pos"] / SR
+                ya_separado = bool(self._anticipado.get(self.biblioteca[indice]["ruta"], {}).get("regiones")) \
+                    and bool(self._anticipado.get(cancion_b["ruta"], {}).get("regiones"))
+                inicio_min = ahora_s + (20.0 if ya_separado else self._tiempo_preparar) + 5.0
+                cambio_voz = None
+                if voz_b_s is not None:
+                    cambio_voz = entrar_s if entrar_s is not None else ana_a.get("ultima_voz_s")
+                    if cambio_voz is not None and cambio_voz < inicio_min + 2.0:
+                        cambio_voz = None           # ya no da el tiempo: como siempre
+                if cambio_voz is not None:
+                    salir_s = cambio_voz + SALIR_TRAS_RELEVO * 60.0 / ana_a["bpm"] + 3.0
                 # el ritmo se vuelve a medir, fino, justo donde se mezcla (final de A, inicio de B),
                 # y el juez (IA entrenada) elige la lectura del ritmo de B que va a quedar en ritmo
                 caracteristicas, nota_juez = None, None
@@ -1302,14 +1481,17 @@ class SesionDJ:
                     caracteristicas = next(c for o, c in opciones if o is ini_b)
                 except Exception:  # noqa: BLE001
                     fin_a, ini_b = dj_motor.afinar(audio_a, ana_a, audio_b, ana_b, salir_s)
-                ligero = not self.equipo.get("separar_con_ia", True)  # equipo modesto: sin IA de separación
+                ligero = _rapido or not self.equipo.get("separar_con_ia", True)  # sin IA de separación
                 regiones_a = self._anticipado.get(self.biblioteca[indice]["ruta"], {}).get("regiones")
                 regiones_b = self._anticipado.get(cancion_b["ruta"], {}).get("regiones")
-                if entrar_s is not None and not (regiones_a and regiones_b):
-                    # el DJ eligió un punto cercano y lo lento no está hecho: mezcla rápida (por
-                    # ecualizador) en ese punto, antes que esperar al final de la canción
+                if entrar_s is not None:
+                    # el DJ eligió un punto: si lo lento no está hecho para ESE punto (A separada ahí y la
+                    # intro de B) y no alcanza el tiempo, mezcla rápida (por ecualizador) en ese punto.
+                    # Nunca se deja para el final: lo que pide el DJ se obedece.
                     falta = entrar_s - tramo_a["pos"] / SR
-                    if falta < self._tiempo_preparar + 5.0:
+                    cubierto = bool(regiones_b) and dj_motor._de_regiones(
+                        regiones_a, int(max(0.0, entrar_s - 25.0) * SR), int((entrar_s + 15.0) * SR)) is not None
+                    if not cubierto and falta < self._tiempo_preparar + 10.0:
                         ligero = True
                 if ligero:
                     pesos = dict(pesos or {})
@@ -1319,12 +1501,14 @@ class SesionDJ:
                 plan = dj_motor.planear(fin_a, ini_b, self._rng, pesos, beats=beats, salir_s=salir_s,
                                         entrar_s=entrar_s,
                                         sincronizar=nota_juez is None or nota_juez >= dj_motor.NOTA_MINIMA,
-                                        nota=nota_juez)
+                                        nota=nota_juez, cambio_voz_s=cambio_voz, voz_b_s=voz_b_s,
+                                        inicio_min_s=inicio_min)
                 if plan["sincronizada"] and min(dj_motor.grillas_confiables(
                         audio_a, fin_a, audio_b, ini_b, plan)) < dj_motor.GRILLA_MINIMA:
                     # el ritmo medido no calza con la música justo donde se mezcla: corte limpio
                     plan = dj_motor.planear(fin_a, ini_b, self._rng, pesos, beats=beats, salir_s=salir_s,
-                                            entrar_s=entrar_s, sincronizar=False)
+                                            entrar_s=entrar_s, sincronizar=False, cambio_voz_s=cambio_voz,
+                                            voz_b_s=voz_b_s, inicio_min_s=inicio_min)
                 self._aplicar_version(plan, por_version, motivo_version, ligero)
                 plan["nota_juez"] = nota_juez
                 plan["ligero"] = ligero
@@ -1370,10 +1554,13 @@ class SesionDJ:
                 return None
             with self._candado:
                 a_tiempo = bool(self._tramos) and self._tramos[0] is tramo_a and tramo_a["pos"] < plan["a0"] - SR // 2
+                # tardó y ya pasó el punto: se rehace rápida en el próximo compás (no al final de A)
+                replanear = (not a_tiempo and not _rapido and bool(self._tramos) and self._tramos[0] is tramo_a
+                             and ana_a["fin_s"] - tramo_a["pos"] / SR > 25.0)
                 if a_tiempo:
                     tramo_a["fin"] = plan["a0"]
                     self._tramos = [tramo_a, tramo_mezcla, tramo_b]
-                else:  # la canción ya pasó el punto de mezcla: fundido corto al final de A, nunca de golpe
+                elif not replanear:  # ya casi no queda canción: fundido corto al final de A, nunca de golpe
                     tramo_b["pos"] = int(ana_b["inicio_s"] * SR)
                     self._tramos = self._tramos[:1] + [tramo_b]
                     actual = self._tramos[0]
@@ -1391,6 +1578,12 @@ class SesionDJ:
                                          "titulo": tramo_mezcla["titulo"], "pos": 0, "fin": largo,
                                          "registro": registro, "receta": "Fundido corto"}
                         self._tramos = [tramo_a, tramo_fundido, tramo_b]
+            if replanear:
+                self._sonadas.discard(indice_b)
+                self.mensaje = "La mezcla tardó: se arma rápida en el próximo compás…"
+                self._al_evento("estado", "")
+                return self._preparar_siguiente(indice, audio_a, ana_a, tramo_a, parar, indice_b=indice_b,
+                                                entrar_s=tramo_a["pos"] / SR + 4.0, _rapido=True)
             segundos = time.perf_counter() - inicio
             if sin_anticipar:  # el copiloto ofrece puntos a los que se llega a tiempo de preparar
                 self._tiempo_preparar = 0.7 * self._tiempo_preparar + 0.3 * segundos
@@ -1440,9 +1633,25 @@ class SesionDJ:
     def parar_preescucha():
         sd.stop()  # detiene solo la pre-escucha: la salida del público es otro stream
 
+    def _fin_de_estrofa(self, indice, ana, desde_s, hasta_s=45.0):
+        """«Mezclar ya» no corta: el cambio empieza donde termina la estrofa que suena. Es el primer
+        inicio de frase (cada 16 beats desde un «uno»; si no, cada 8) después de desde_s en que la
+        voz descansa según la letra; sin letra, el primer inicio de frase. Máximo hasta_s adelante."""
+        beats, fase = np.asarray(ana["beats"]), ana["fase"] % 4
+        letra = self._letra.get(self.biblioteca[indice]["ruta"], [])
+        arreglos = dj_letra._arreglos(letra) if letra else None
+        limite = min(desde_s + hasta_s, ana["fin_s"] - 30.0)
+        for paso in (dj_motor.FRASE, 8):
+            frases = [float(b) for b in beats[fase::paso] if desde_s <= b <= limite]
+            for t in frases:
+                if not letra or dj_letra.fin_de_verso(letra, t, arreglos=arreglos):
+                    return t
+        compases = [float(b) for b in beats[fase::4] if b >= desde_s]
+        return compases[0] if compases else desde_s
+
     def mezclar_ahora(self, indice_b=None, _reintento=False):
-        """«Mezclar ya»: la transición empieza en el próximo «uno» de compás (unos segundos), con
-        la canción elegida, la que ya estaba lista o la primera recomendada. Usa lo que ya está
+        """«Mezclar ya»: el cambio se hace al final de la estrofa que suena (la nueva canta justo
+        ahí), con la canción elegida, la que ya estaba lista o la primera recomendada. Usa lo que ya está
         separado por adelantado; si no hay, cambia el bajo por ecualizador (instantáneo).
         Devuelve el título de la que entra, o None si no se pudo."""
         with self._candado:
@@ -1462,25 +1671,33 @@ class SesionDJ:
         audio_b, ana_b = self._cargar(indice_b)
         ahora = tramo_a["pos"] / SR
         _nota = None
-        try:  # el ritmo, medido fino donde se mezcla; el juez dice si de verdad calza
+        # no corta: espera el final de la estrofa que suena (medido en la voz separada; si no, por la
+        # letra o el inicio de frase) y ahí canta la nueva: su intro arranca antes, debajo de la voz
+        desde_ya = ahora + getattr(self, "_demora_ya", 3.0)
+        medido = self._fin_de_verso_medido(self.biblioteca[indice_a]["ruta"], desde_ya + 1.0, desde_ya + 45.0)
+        entrar = medido if medido is not None else self._fin_de_estrofa(indice_a, ana_a, desde_ya)
+        voz_b_s = self._voz_b(self.biblioteca[indice_b], ana_b)
+        salir_ya = entrar + (SALIR_TRAS_RELEVO * 60.0 / ana_a["bpm"] + 3.0 if voz_b_s is not None else 52.0)
+        try:  # el ritmo, medido fino donde se mezcla: si de verdad calza
             la, opciones = dj_juez.candidatos(audio_a, ana_a, audio_b, ana_b, self.biblioteca[indice_a],
-                                              self.biblioteca[indice_b], salir_s=ahora + 52.0)
+                                              self.biblioteca[indice_b], salir_s=salir_ya)
             lb, _nota = dj_juez.elegir(la, opciones)
         except Exception:  # noqa: BLE001
             la, lb = ana_a, ana_b
-        # lo que tarda en armarse (medido la vez anterior): entra en el compás siguiente a eso
-        entrar = tramo_a["pos"] / SR + getattr(self, "_demora_ya", 3.0)
         _receta, _beats, _motivo = dj_versiones.receta_para(self.biblioteca[indice_a], self.biblioteca[indice_b],
                                                              a_mitad=entrar < ana_a["fin_s"] - 40.0)
         plan = dj_motor.planear(la, lb, self._rng, {"sin_bateria": 0, "voz_sobre_ritmo": 0, "eco": 0.2},
                                 beats=(_beats if _beats and dj_motor.compatibles(
                                     self.biblioteca[indice_a].get("bpm") or ana_a["bpm"],
                                     self.biblioteca[indice_b].get("bpm") or 1.0) else dj_motor.BEATS),
-                                entrar_s=entrar, al_compas=True,
-                                sincronizar=_nota is None or _nota >= dj_motor.NOTA_MINIMA, nota=_nota)
+                                entrar_s=entrar,
+                                sincronizar=_nota is None or _nota >= dj_motor.NOTA_MINIMA, nota=_nota,
+                                cambio_voz_s=entrar if voz_b_s is not None else None, voz_b_s=voz_b_s,
+                                inicio_min_s=desde_ya)
         if plan["sincronizada"] and min(dj_motor.grillas_confiables(audio_a, la, audio_b, lb, plan))                 < dj_motor.GRILLA_MINIMA:
-            plan = dj_motor.planear(la, lb, self._rng, {"eco": 0.2}, entrar_s=entrar, al_compas=True,
-                                    sincronizar=False)
+            plan = dj_motor.planear(la, lb, self._rng, entrar_s=entrar, sincronizar=False,
+                                    cambio_voz_s=entrar if voz_b_s is not None else None, voz_b_s=voz_b_s,
+                                    inicio_min_s=desde_ya)
         plan["nota_juez"] = _nota
         _ligero = not (dj_motor._de_regiones(self._anticipado.get(self.biblioteca[indice_a]["ruta"], {}).get("regiones"),
                                              max(0, plan["a0"] - SR), plan["a1"] + SR)
@@ -1523,7 +1740,12 @@ class SesionDJ:
         self.siguiente = cancion_b["titulo"]
         if plan.get("motivo_version") and plan["receta"] == plan.get("receta_version"):
             nombre += f" — {plan['motivo_version']}"
-        self.mensaje = f"Cambiando ya: «{nombre}» en {plan['a0'] / SR - ahora:.0f} s"
+        if plan.get("voz_alineada") is not None and plan["sincronizada"]:
+            canta = (plan["a0"] + plan["voz_alineada"] * (plan["a1"] - plan["a0"])) / SR
+            self.mensaje = (f"Al terminar la estrofa (en {canta - ahora:.0f} s) canta «{cancion_b['titulo']}»; "
+                            f"su ritmo entra en {max(0.0, plan['a0'] / SR - ahora):.0f} s")
+        else:
+            self.mensaje = f"Cambiando al final de la estrofa: «{nombre}» en {plan['a0'] / SR - ahora:.0f} s"
         self._al_evento("estado", "")
         return cancion_b["titulo"]
 

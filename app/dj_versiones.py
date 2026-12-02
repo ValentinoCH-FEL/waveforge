@@ -253,12 +253,10 @@ def receta_para(a, b, a_mitad=False):
     al compás; al final, B entra sola sobre el outro de A. Devuelve (receta, beats, motivo)."""
     entrada, salida_a = b.get("entrada", "normal"), a.get("salida", "normal")
     es_edit = bool(b.get("etiquetas")) or bool(a.get("etiquetas")) or b.get("bpm_nombre") is not None
-    if a_mitad and es_edit:
-        if entrada == "voz":
-            return "entrada_acapella", 16, "a mitad de canción: la acapella de la nueva entra sobre este ritmo"
-        if entrada == "ritmo":
-            return "cambio_al_uno", 64, "a mitad: el ritmo cambia en el uno (y si esta canta, sigue hasta que la nueva cante)"
-        return "corte_directo", 8, "a mitad de canción: cambio de frente, en el compás"
+    # a mitad de canción ya no hay corte de frente (2/12: sonaba de golpe): el cambio empieza al
+    # final de una estrofa y sigue con las mismas mezclas que al final de la canción
+    if a_mitad and es_edit and entrada == "voz":
+        return "entrada_acapella", 16, "a mitad de canción: la acapella de la nueva entra sobre este ritmo"
     if entrada == "voz":
         return "entrada_acapella", None, "la acapella de la nueva canta sobre el ritmo de esta"
     if salida_a == "voz":

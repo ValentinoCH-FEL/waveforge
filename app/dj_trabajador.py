@@ -116,7 +116,23 @@ def _carpeta_pistas():
     return os.path.join(dj_analisis.CARPETA_DATOS, "cache_pistas")
 
 
-MAX_BYTES_PISTAS = 4 * 1024 ** 3  # 4 GB
+MAX_BYTES_PISTAS = 4 * 1024 ** 3  # mínimo 4 GB; con disco de sobra, más (ver _tope_pistas)
+_tope = None
+
+
+def _tope_pistas(carpeta, ocupado):
+    """Cuánto puede ocupar la caché de pistas: un cuarto de lo libre en ese disco (lo ya guardado
+    cuenta como libre), entre 4 y 120 GB. Con todo el USB separado (~120 MB por canción: su
+    intro y su final) el DJ no vuelve a esperar a la IA en esas canciones."""
+    global _tope
+    if _tope is None:
+        try:
+            import shutil
+            libre = shutil.disk_usage(carpeta).free + ocupado
+            _tope = int(min(120 * 1024 ** 3, max(MAX_BYTES_PISTAS, 0.25 * libre)))
+        except OSError:
+            _tope = MAX_BYTES_PISTAS
+    return _tope
 
 
 def _leer_pistas(clave):
@@ -141,8 +157,9 @@ def _guardar_pistas(clave, pistas):
         os.replace(temporal, os.path.join(carpeta, clave + ".npz"))
         archivos = [os.path.join(carpeta, n) for n in os.listdir(carpeta) if n.endswith(".npz")]
         total = sum(os.path.getsize(a) for a in archivos)
+        tope = _tope_pistas(carpeta, total)
         for a in sorted(archivos, key=os.path.getmtime):  # las más viejas primero
-            if total <= MAX_BYTES_PISTAS:
+            if total <= tope:
                 break
             total -= os.path.getsize(a)
             os.remove(a)

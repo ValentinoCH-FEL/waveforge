@@ -51,7 +51,7 @@ RECETAS = {
     "mezcla_larga": {
         "nombre": "Mezcla larga",
         "A": {"bateria": _baja(.5, 1), "bajo": _corte(.5), "voz": _baja(.25, .5), "otros": _baja(.375, 1)},
-        "B": {"bateria": _sube(0, .5), "bajo": _entra(.5), "voz": _sube(.625, .875), "otros": _sube(0, .625)},
+        "B": {"bateria": _sube(0, .5), "bajo": _entra(.5), "voz": _sube(.5, .625), "otros": _sube(0, .625)},
     },
     "cambio_de_bajo": {
         "nombre": "Cambio de bajo",
@@ -113,6 +113,7 @@ TRAMOS_LOOP = (4, 2, 2, 1, 1, 1, 1) + (0.5,) * 4 + (0.25,) * 8   # en beats: sum
 RECETAS["puente_bateria"] = {"nombre": "Puente de batería", "A": {}, "B": {}}
 RECETAS["puente_instrumento"] = {"nombre": "Puente de instrumento", "A": {}, "B": {}}
 RECETAS["voz_continua"] = {"nombre": "Voz continua", "A": {}, "B": {}}
+RECETAS["relevo_voces"] = {"nombre": "Relevo de voces (la nueva canta cuando termina la estrofa)", "A": {}, "B": {}}
 SINCRONIZADAS = ("mezcla_larga", "cambio_de_bajo", "sin_bateria", "voz_sobre_ritmo", "eco")
 # Cuánto se usa cada una antes de tener votos: las suaves, más; el corte con eco es para variar.
 PREFERENCIA = {"mezcla_larga": 3.0, "cambio_de_bajo": 2.0, "sin_bateria": 1.5, "voz_sobre_ritmo": 1.0, "eco": 0.3}
@@ -171,15 +172,23 @@ def afinar(audio_a, ana_a, audio_b, ana_b, salir_s=None):
 
 
 def planear(ana_a, ana_b, rng, pesos=None, beats=BEATS, salir_s=None, entrar_s=None, al_compas=False,
-            sincronizar=True, nota=None):
+            sincronizar=True, nota=None, cambio_voz_s=None, voz_b_s=None, inicio_min_s=None):
     """Decide dónde y cómo mezclar. Devuelve un plan (dict) o lanza ErrorMezcla si no hay lugar.
     beats: largo de la transición. salir_s: segundo de A donde debe terminar la mezcla (estilo
-    aprendido de un DJ que cambia rápido); por defecto, cerca del final de la canción."""
+    aprendido de un DJ que cambia rápido); por defecto, cerca del final de la canción.
+    Relevo de voces (nunca queda sin nadie cantando): cambio_voz_s es el segundo de A donde
+    termina su estrofa y voz_b_s el segundo de B donde empieza a cantar. La intro de B arranca
+    debajo de la estrofa de A, calculada para que B cante justo cuando A termina; si la intro de B
+    es más larga de lo que cabe, se salta su comienzo. inicio_min_s: la mezcla no puede empezar
+    antes (lo que tarda en prepararse)."""
     beats_a, beats_b = ana_a["beats"], ana_b["beats"]
     paso_a, paso_b, diferencia = relacion_tempo(ana_a["bpm"], ana_b["bpm"])
     sincronizada = diferencia <= MAX_DIFERENCIA_TEMPO and sincronizar
     if not sincronizada:
+        # el loop que se achica dura siempre 4 compases (TRAMOS_LOOP): más largo dejaba de sonar a
+        # loop y repetía frases enteras de A
         paso_a = paso_b = 1
+        beats = min(beats, int(sum(TRAMOS_LOOP)))
     elif diferencia > 0.06:
         # tempos bastante distintos: estirados calzan, pero en una mezcla larga se van corriendo de
         # a poco (medido: 64 beats se desfasan, 16 no). Mezcla corta, de 4 compases
@@ -213,20 +222,34 @@ def planear(ana_a, ana_b, rng, pesos=None, beats=BEATS, salir_s=None, entrar_s=N
     # B: entra en su primer "uno" con música
     j0 = int(np.searchsorted(beats_b, ana_b["inicio_s"]))
     j0 += (ana_b["fase"] - j0) % 4
+    voz_alineada = None
+    if cambio_voz_s is not None and voz_b_s is not None:
+        i0_v, j0_v, voz_alineada, largo_v = _alinear_voces(ana_a, ana_b, j0, beats, paso_a, paso_b,
+                                                           sincronizada, cambio_voz_s, voz_b_s, inicio_min_s)
+        if voz_alineada is not None and 8 <= i0_v and i0_v + largo_v * paso_a < len(beats_a) \
+                and j0_v + largo_v * paso_b + 4 < len(beats_b):
+            i0, j0, beats = i0_v, j0_v, largo_v
+        else:
+            voz_alineada = None
     if i0 < 8 or i0 + beats * paso_a >= len(beats_a) or j0 + beats * paso_b + 4 >= len(beats_b):
         if beats > BEATS_CORTO:  # no cabe tan larga (edits cortos, intro corta): se prueba la mitad
-            return planear(ana_a, ana_b, rng, pesos, beats // 2, salir_s, entrar_s, al_compas, sincronizar, nota)
+            return planear(ana_a, ana_b, rng, pesos, beats // 2, salir_s, entrar_s, al_compas, sincronizar, nota,
+                           cambio_voz_s, voz_b_s, inicio_min_s)
         if sincronizada and (paso_a != 1 or paso_b != 1):
             # a doble/mitad de tempo no cabe: corte limpio, que usa la mitad de beats
-            return planear(ana_a, ana_b, rng, pesos, beats, salir_s, entrar_s, al_compas, False, nota)
+            return planear(ana_a, ana_b, rng, pesos, beats, salir_s, entrar_s, al_compas, False, nota,
+                           cambio_voz_s, voz_b_s, inicio_min_s)
         raise ErrorMezcla("Alguna de las dos canciones es muy corta para mezclarla.")
 
-    if sincronizada:
-        p = np.array([(pesos or {}).get(r, 0.5) * PREFERENCIA[r] for r in SINCRONIZADAS], dtype=float)  # 0.5 = sin votos aún
-        receta = str(rng.choice(SINCRONIZADAS, p=p / p.sum()))
-    else:
-        receta = "eco_libre"
+    # Reglas fijas, sin azar ni votos (2/12): con el ritmo calzado, mezcla larga (y preparar() la
+    # cambia por voz continua o puente de instrumento si la música lo pide). Con tempos que no se
+    # pueden igualar, el loop que se achica: A termina en tensión y B entra en el «uno» (nunca
+    # el corte con eco, que sonaba a final de golpe).
+    receta = "mezcla_larga" if sincronizada else "loop"
+    if voz_alineada is not None and sincronizada:
+        receta = "relevo_voces"
     return {"i0": i0, "j0": j0, "receta": receta, "sincronizada": sincronizada, "beats": beats,
+            "voz_alineada": voz_alineada,
             "paso_a": paso_a, "paso_b": paso_b,
             "a0": int(round(beats_a[i0] * SR)), "a1": int(round(beats_a[i0 + beats * paso_a] * SR))}
 
@@ -368,6 +391,60 @@ def _fracciones(tramo, beats_rel):
     return {s: _energia_por_beat(tramo[s], beats_rel) / total for s in STEMS}
 
 
+def _alinear_voces(ana_a, ana_b, j0, beats, paso_a, paso_b, sincronizada, cambio_voz_s, voz_b_s,
+                   inicio_min_s=None):
+    """Dónde empieza la mezcla para que B empiece a cantar justo cuando A termina su estrofa.
+    Devuelve (i0, j0, fracción de la transición donde cambia la voz, largo en beats) o 4 None.
+    La transición dura lo que suena la intro de B debajo de A más 2 compases (mínimo 4 compases,
+    lo que tarda el ritmo en cruzarse): antes duraba siempre `beats` y al final de la canción no
+    cabía, así que el relevo se perdía."""
+    nada = (None, None, None, None)
+    beats_a, beats_b = ana_a["beats"], ana_b["beats"]
+    medio_a = 0.5 * 60.0 / ana_a["bpm"]
+    h = int(np.searchsorted(beats_a, cambio_voz_s - medio_a))
+    h += (ana_a["fase"] - h) % 4                     # el «uno» del compás donde cambia la voz
+    # todo en beats de la transición (con doble/mitad de tempo, paso_a/paso_b índices por beat):
+    # d = cuánto antes del «uno» h termina de cantar A; r = cuánto después de j0 empieza a cantar B
+    ind = lambda t, beats: float(np.interp(t, beats, np.arange(len(beats), dtype=np.float64)))
+    d = (h - ind(cambio_voz_s, beats_a)) / paso_a
+    r = max(0.0, (ind(voz_b_s, beats_b) - j0) / paso_b)
+    # compases enteros de intro de B que van debajo de A, elegidos para que B empiece a cantar
+    # justo después de que A termina (entre ½ beat antes y 3½ después: los compases tienen que calzar,
+    # así que lo exacto depende de dónde cae cada voz dentro de su compás). Antes se redondeaba al
+    # compás más cercano y la primera frase de B a veces quedaba cortada.
+    voz_b = max(0, int(np.floor((r + d + 0.5) / 4.0)) * 4)
+    minimo = int(np.searchsorted(beats_a, inicio_min_s)) if inicio_min_s is not None else 0
+    if h < minimo:
+        return nada   # ese momento ya no alcanza a prepararse
+    if sincronizada:
+        # la intro de B suena debajo de la estrofa de A (lo que quepa); quedan 2 compases después
+        antes = min(voz_b, beats - 8, max(0, (h - minimo) // paso_a))
+        antes -= antes % 4
+        largo = min(beats, max(16, antes + 8))
+        i0 = h - antes * paso_a
+        # si A se termina antes (canta casi hasta el final), el ritmo se cruza en lo que queda (mínimo
+        # 2 compases): antes el relevo no cabía y la nueva entraba 15 s después de la última voz
+        quedan = (len(beats_a) - 1 - i0) // paso_a
+        if largo > quedan:
+            largo = quedan - quedan % 4
+            if largo < max(8, antes + 4):
+                return nada
+        j0 = j0 + (voz_b - antes) * paso_b
+        # dónde se pasa la voz (beats desde h): medio beat antes de que B cante (no se pierde la
+        # primera sílaba); si casi se pisan, justo entre el final de A y el inicio de B
+        entra_b, sale_a = r - voz_b, -d
+        corte = entra_b - 0.5 if entra_b - sale_a >= 0.5 else 0.5 * (entra_b + sale_a)
+        return i0, j0, float(np.clip((antes + corte) / largo, 0.0, 1.0)), largo
+    # tempos distintos (loop): se repite el último compás de la estrofa de A, cada vez más corto, y
+    # B entra en el «uno» un compás antes de su voz (unos 2 s de ritmo solo, nunca más)
+    largo = int(sum(TRAMOS_LOOP))
+    i0 = h - 4
+    if i0 < minimo:
+        return nada
+    voz_b = max(0, int(np.floor((r + 0.5) / 4.0)) * 4)
+    return i0, j0 + max(0, voz_b - 4) * paso_b, 1.0, largo
+
+
 def _loop_que_se_achica(audio_a, a0, beats_a, n):
     """El audio del loop: el primer compás de la transición se repite cada vez más corto
     (TRAMOS_LOOP), siempre arrancando en el «uno», y cada tramo más filtrado (sin graves) y un
@@ -398,6 +475,35 @@ def _loop_que_se_achica(audio_a, a0, beats_a, n):
         salida[destino0:destino0 + cuanto] = trozo * np.float32(1.0 + 0.9 * avance)   # compensa los graves que se van
         p += largo
     return salida
+
+
+def tramos_de_voz(voz, total, desde_s, ventana=0.25, umbral=0.15, minimo=1.5, hueco=0.8):
+    """Dónde canta alguien, según la pista de voz separada: [(inicio_s, fin_s)]. voz y total son
+    del mismo tramo (que empieza en desde_s). Une los respiros cortos (< hueco s) y descarta lo
+    que dura menos de `minimo` s (un grito suelto, restos de la separación)."""
+    paso = int(ventana * SR)
+    n = min(len(voz), len(total)) // paso
+    if n == 0:
+        return []
+    ev = np.square(np.asarray(voz[:n * paso], dtype=np.float32)).reshape(n, paso, -1).mean(axis=(1, 2))
+    et = np.square(np.asarray(total[:n * paso], dtype=np.float32)).reshape(n, paso, -1).mean(axis=(1, 2))
+    canta = (ev > umbral * et) & (ev > 1e-5)
+    tramos, inicio = [], None
+    for k, c in enumerate(canta):
+        if c and inicio is None:
+            inicio = k
+        elif not c and inicio is not None:
+            tramos.append([inicio, k])
+            inicio = None
+    if inicio is not None:
+        tramos.append([inicio, n])
+    unidos = []
+    for a, b in tramos:
+        if unidos and (a - unidos[-1][1]) * ventana < hueco:
+            unidos[-1][1] = b
+        else:
+            unidos.append([a, b])
+    return [(desde_s + a * ventana, desde_s + b * ventana) for a, b in unidos if (b - a) * ventana >= minimo]
 
 
 def _relevo_de_ritmo(beats, largo):
@@ -504,6 +610,8 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
     a0, a1 = plan["a0"], plan["a1"]
     BEATS = plan.get("beats", 32)  # largo de esta transición (tapa el valor por defecto del módulo)
     n = a1 - a0
+    if plan["receta"] == "relevo_voces" and plan.get("ligero"):
+        plan["receta"] = "mezcla_larga"   # sin la IA no hay pista de voz: mezcla larga de siempre
     receta = RECETAS[plan["receta"]]
     pa, pb = plan.get("paso_a", 1), plan.get("paso_b", 1)  # 2 = ese análisis contó el doble de beats
     beats_a = ana_a["beats"][plan["i0"]:plan["i0"] + BEATS * pa + 1:pa] * SR - a0   # beats de A, relativos
@@ -517,7 +625,8 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
         v_final = (beats_b[-1] - beats_b[-2]) / (beats_a[-1] - beats_a[-2])     # velocidad de B al terminar
         fin_b = beats_b[-1]
     else:
-        medio = int(np.interp(0.5, np.linspace(0, 1, BEATS + 1), beats_a))      # B arranca en el corte
+        # B arranca en el corte (con el loop, al final: el loop de A ocupa toda la transición)
+        medio = n if receta.get("loop") else int(np.interp(0.5, np.linspace(0, 1, BEATS + 1), beats_a))
         origen_b = beats_b[0] + (salida - medio)
         v_final, fin_b = 1.0, beats_b[0] + (n - medio)
 
@@ -545,8 +654,17 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
     forzada = plan.get("forzada")  # la eligió la versión del archivo (IO, Acapella...): se respeta
     # B entra solo con ritmo (IO, Intro): aunque la versión pida otra receta, si A está cantando
     # su voz sigue sobre el ritmo de B hasta que B canta (lo que hace un DJ con estos edits)
-    if plan["sincronizada"] and not ligero and seguro and (not forzada or plan.get("permite_voz_continua")):
+    if plan["sincronizada"] and not ligero and seguro and plan.get("voz_alineada") is None \
+            and (not forzada or plan.get("permite_voz_continua")):
         voz_continua = _voz_continua(tramo_a, tramo_b, beats_a, BEATS)
+    if plan.get("voz_alineada") is not None and plan["sincronizada"] and not ligero:
+        # relevo de voces: el ritmo se cruza en 4 compases y la voz cambia de A a B justo en el «uno»
+        # donde A termina la estrofa y B empieza a cantar (calculado en planear)
+        f = plan["voz_alineada"]
+        receta_a, receta_b = _relevo_de_ritmo(BEATS, 16)
+        receta_a["voz"], receta_b["voz"] = _corte(f), _entra(f)
+        receta = {"nombre": RECETAS["relevo_voces"]["nombre"], "A": receta_a, "B": receta_b, "relevo": True}
+        plan["receta"], plan["corte_voz"] = "relevo_voces", f
     if voz_continua is None and plan["receta"] == "cambio_al_uno":
         # en el «uno» de verdad, pero el ritmo se cruza en 2 compases (no de golpe en un beat)
         receta_a, receta_b = _relevo_de_ritmo(BEATS, 8)
@@ -557,7 +675,7 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
         RECETAS["voz_continua"]["nombre"] = voz_continua["nombre"]
         plan["corte_voz"] = voz_continua["corte_voz"]   # en qué parte de la transición cambia la voz
     # --- puente de batería: si B empieza sin batería (guitarra, piano), la de A marca el ritmo ---
-    elif plan["sincronizada"] and not ligero and not forzada:
+    elif plan["sincronizada"] and not ligero and not forzada and plan["receta"] != "relevo_voces":
         puente = _puente_de_bateria(tramo_a, tramo_b, beats_a, BEATS)
         if puente is not None:
             receta = puente
@@ -578,23 +696,34 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
     mitad = n // 2
     igualar = float(np.clip(_rms(total_b[mitad:]) / _rms(total_a[:mitad]), 0.5, 2.0))
     ganancia_a = np.interp(fraccion, [0.0, 2.0 / BEATS], [1.0, igualar]).astype(np.float32)[:, None]
+    # la voz de A casi no se baja (como mucho 1 dB): si la intro de B suena más suave, bajar la voz
+    # de A la hacía perderse entre los dos ritmos (medido el 2/12: quedaba 4 dB más baja)
+    ganancia_voz = np.interp(fraccion, [0.0, 2.0 / BEATS], [1.0, max(igualar, 0.9)]).astype(np.float32)[:, None]
     plan["igualar_volumen"] = round(igualar, 2)
 
     # --- aplicar la receta ---
     parte_a = np.zeros((n, 2), dtype=np.float32)
     mezcla = np.zeros((n, 2), dtype=np.float32)
     for s in STEMS:  # las recetas que no nombran guitarra o piano los tratan como «otros»
-        parte_a += tramo_a[s] * ganancia_a * _envolvente(receta["A"].get(s, receta["A"]["otros"]), fraccion)
-        mezcla += tramo_b[s] * _envolvente(receta["B"].get(s, receta["B"]["otros"]), fraccion)
+        if s == "voz":
+            voz_a = tramo_a[s] * ganancia_voz * _envolvente(receta["A"].get(s, receta["A"]["otros"]), fraccion)
+        else:
+            parte_a += tramo_a[s] * ganancia_a * _envolvente(receta["A"].get(s, receta["A"]["otros"]), fraccion)
+        de_b = tramo_b[s] * _envolvente(receta["B"].get(s, receta["B"]["otros"]), fraccion)
+        mezcla += de_b
+        if s == "voz":
+            voz_b = de_b
     # --- igualar el color del sonido: graves, medios y agudos de A se llevan (en 2 beats) al
     #     balance con que suena B, como un DJ con las perillas del ecualizador: durante el cambio
-    #     las dos suenan con la energía y las frecuencias de la canción que entra ---
+    #     las dos suenan con la energía y las frecuencias de la canción que entra. Solo la música:
+    #     la voz de A no se ecualiza (la intro de B no tiene voz y le bajaba los medios a la voz) ---
     if plan.get("edit"):   # los edits de DJ ya vienen masterizados para mezclarse: no se ecualizan
         bandas = None
     else:
-        parte_a, bandas = _igualar_bandas(parte_a, total_a[:mitad], total_b[mitad:], fraccion, BEATS)
+        parte_a, bandas = _igualar_bandas(parte_a, (total_a - tramo_a["voz"])[:mitad],
+                                          (total_b - tramo_b["voz"])[mitad:], fraccion, BEATS)
     plan["igualar_bandas"] = bandas
-    mezcla += parte_a
+    mezcla += parte_a + voz_a
     if receta.get("loop"):   # B entra entera justo después, en el «uno»
         mezcla += _loop_que_se_achica(audio_a, a0, beats_a, n) * ganancia_a
 
@@ -628,5 +757,13 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
     peso = np.clip(np.minimum(fraccion, 1.0 - fraccion) / 0.06, 0.0, 1.0).astype(np.float32)[:, None]
     mezcla = _limitar(mezcla) * peso + mezcla * (1.0 - peso)
 
-    return {"mezcla": np.concatenate([mezcla, cola]), "b_continua": b_continua,
-            "origen_b": origen_b, "fraccion": fraccion}
+    resultado = {"mezcla": np.concatenate([mezcla, cola]), "b_continua": b_continua,
+                 "origen_b": origen_b, "fraccion": fraccion}
+    if plan.get("medir_voz"):   # para las pruebas: solo las voces de la mezcla (sin separar de nuevo)
+        voces = voz_a + voz_b
+        if receta.get("loop"):
+            solo_voz = np.zeros((a0 + n + SR, 2), dtype=np.float32)
+            solo_voz[a0:a0 + n] = tramo_a["voz"]
+            voces = voces + _loop_que_se_achica(solo_voz, a0, beats_a, n) * ganancia_a
+        resultado["voz"] = voces
+    return resultado
