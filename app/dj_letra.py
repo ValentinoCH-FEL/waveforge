@@ -11,6 +11,7 @@ hablada. Para saber DÓNDE hay palabras funciona bien; las palabras exactas, sol
 El modelo «base» (~140 MB) se descarga la primera vez y corre en el procesador.
 """
 
+import re
 import threading
 
 import numpy as np
@@ -109,3 +110,45 @@ def ultimas_palabras(lista, t, cuantas=4):
     """Las últimas palabras cantadas antes de t (para mostrar dónde termina el verso)."""
     antes = [p[2] for p in lista if p[1] <= t + 0.2]
     return " ".join(antes[-cuantas:])
+
+
+# ---------- créditos al final («J Álvarez, el dueño del sistema… Flow Music») ----------
+# Muchos reggaetones terminan con los cantantes nombrándose a sí mismos, al productor o al sello,
+# con el ritmo todavía sonando. Un DJ cambia ANTES de eso. Se reconocen por las palabras.
+_SEÑALES_CREDITOS = re.compile(
+    r"\b(dj|deejay|records?|music|musik|produc\w*|remix|escuchando|mente maestra|el mago|"
+    r"dueño del sistema|del sistema|prestige|luny|tunes|tainy|nely|mas ?flow|rich music|pina|"
+    r"la industria|el arquitecto|los de la nazza|la familia|dímelo|dimelo|rompiendo el silencio)\b")
+
+
+def _sin_tildes(texto):
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", texto.lower()) if unicodedata.category(c) != "Mn")
+
+
+def inicio_de_creditos(lista, fin_s, artistas=(), ventana=50.0):
+    """Segundo donde empiezan los créditos hablados del final, o None. Hace falta al menos 2 señales
+    (palabras de créditos o el nombre de un artista de la canción) en los últimos `ventana` s."""
+    import difflib
+
+    nombres = set()
+    for artista in artistas:
+        for parte in re.split(r"[,&/]|\bft\.?|\bfeat\.?|\by\b|\bx\b", _sin_tildes(artista or "")):
+            palabras = [p for p in re.findall(r"[a-z0-9]+", parte) if len(p) >= 4]
+            nombres.update(palabras)
+    señales = []
+    for k, (ini, fin, texto) in enumerate(lista):
+        if ini < fin_s - ventana:
+            continue
+        # la palabra con sus vecinas (para frases como «estás escuchando» o «dueño del sistema»)
+        trozo = _sin_tildes(" ".join(p[2] for p in lista[max(0, k - 1):k + 3]))
+        palabra = re.sub(r"[^a-z0-9]", "", _sin_tildes(texto))
+        if _SEÑALES_CREDITOS.search(" " + re.sub(r"[^a-z0-9 ]", " ", _sin_tildes(texto)) + " ") or \
+                (len(palabra) >= 4 and any(difflib.SequenceMatcher(None, palabra, n).ratio() >= 0.8 for n in nombres)):
+            señales.append(ini)
+        elif re.search(r"estas escuchando|dueno del sistema|mente maestra", trozo):
+            señales.append(ini)
+    if len(señales) < 2:
+        return None
+    # desde la primera señal; si hay un respiro justo antes, desde el final de la última palabra cantada
+    return float(señales[0])

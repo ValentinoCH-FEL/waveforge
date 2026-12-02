@@ -269,5 +269,5 @@ def receta_para(a, b, a_mitad=False):
         # 16 compases: alcanza a llegar a donde la nueva canta (ahí es el cambio fijo)
         return "mezcla_larga", 64, "la nueva entra solo con ritmo (el cambio fijo es donde la nueva canta)"
     if entrada in ("coro", "hype"):
-        return "eco", 16, "entra directo al coro: corte con eco en el final de frase"
+        return "loop", 16, "entra directo al coro: loop que se achica y la nueva entra en el uno"
     return None, None, None

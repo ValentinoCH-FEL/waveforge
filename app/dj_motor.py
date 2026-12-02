@@ -103,6 +103,12 @@ RECETAS = {
         "B": {s: _entra(.5) for s in STEMS},
     },
 }
+# El loop de los DJ: el primer compás de A se repite y cada vez más corto (4 beats, 2, 1, ½, ¼),
+# con un filtro que le va quitando los graves; la tensión sube y B entra entera en el «uno».
+# Sirve cuando B entra directo con todo (coro, hype, drop). Ver _loop_que_se_achica.
+RECETAS["loop"] = {"nombre": "Loop que se achica", "loop": True,
+                   "A": {s: [(0, 0), (1, 0)] for s in STEMS}, "B": {s: [(0, 0), (1, 0)] for s in STEMS}}
+TRAMOS_LOOP = (4, 2, 2, 1, 1, 1, 1) + (0.5,) * 4 + (0.25,) * 8   # en beats: suman 16 (4 compases)
 # No se elige al azar: preparar() la arma sola cuando B empieza sin batería (ver _puente_de_bateria).
 RECETAS["puente_bateria"] = {"nombre": "Puente de batería", "A": {}, "B": {}}
 RECETAS["puente_instrumento"] = {"nombre": "Puente de instrumento", "A": {}, "B": {}}
@@ -238,7 +244,7 @@ def separar_ligero(audio):
 
 
 # Sin pistas de voz ni batería, solo tienen sentido las recetas que juegan con el bajo y el resto.
-RECETAS_LIGERAS = ("mezcla_larga", "cambio_de_bajo", "eco", "corte_directo", "cambio_al_uno")
+RECETAS_LIGERAS = ("mezcla_larga", "cambio_de_bajo", "eco", "corte_directo", "cambio_al_uno", "loop")
 
 
 def separar_tramo(audio, ligero=False):
@@ -360,6 +366,38 @@ def _fracciones(tramo, beats_rel):
     """Por cada pista, qué parte del sonido de cada beat es de ella (0 a 1)."""
     total = _energia_por_beat(sum(tramo[s] for s in STEMS), beats_rel) + 1e-9
     return {s: _energia_por_beat(tramo[s], beats_rel) / total for s in STEMS}
+
+
+def _loop_que_se_achica(audio_a, a0, beats_a, n):
+    """El audio del loop: el primer compás de la transición se repite cada vez más corto
+    (TRAMOS_LOOP), siempre arrancando en el «uno», y cada tramo más filtrado (sin graves) y un
+    poco más fuerte. beats_a: beats de A relativos a a0 (en muestras). Devuelve [n, 2]."""
+    from scipy.signal import butter, sosfilt
+
+    total = len(beats_a) - 1
+    escala = total / sum(TRAMOS_LOOP)          # si la transición no dura 16 beats, se estira igual
+    pos_beat = np.arange(len(beats_a), dtype=np.float64)
+    salida = np.zeros((n, 2), dtype=np.float32)
+    p = 0.0
+    for k, largo in enumerate(TRAMOS_LOOP):
+        destino0 = int(np.interp(p * escala, pos_beat, beats_a))
+        destino1 = int(np.interp((p + largo) * escala, pos_beat, beats_a))
+        cuanto = min(destino1, n) - destino0
+        if cuanto <= 0:
+            break
+        trozo = audio_a[a0 + int(beats_a[0]):a0 + int(beats_a[0]) + cuanto].astype(np.float32).copy()
+        if len(trozo) < cuanto:
+            break
+        avance = k / (len(TRAMOS_LOOP) - 1)    # 0 al empezar, 1 en el último tramo
+        corte = 30.0 * (35.0 ** avance)        # el filtro sube de 30 Hz a ~1000 Hz
+        if corte > 40.0:
+            trozo = sosfilt(butter(2, corte, btype="high", fs=SR, output="sos"), trozo, axis=0).astype(np.float32)
+        borde = min(128, cuanto // 8)          # sin chasquidos en las uniones
+        trozo[:borde] *= np.linspace(0, 1, borde, dtype=np.float32)[:, None]
+        trozo[-borde:] *= np.linspace(1, 0, borde, dtype=np.float32)[:, None]
+        salida[destino0:destino0 + cuanto] = trozo * np.float32(1.0 + 0.9 * avance)   # compensa los graves que se van
+        p += largo
+    return salida
 
 
 def _relevo_de_ritmo(beats, largo):
@@ -557,6 +595,8 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
         parte_a, bandas = _igualar_bandas(parte_a, total_a[:mitad], total_b[mitad:], fraccion, BEATS)
     plan["igualar_bandas"] = bandas
     mezcla += parte_a
+    if receta.get("loop"):   # B entra entera justo después, en el «uno»
+        mezcla += _loop_que_se_achica(audio_a, a0, beats_a, n) * ganancia_a
 
     if "eco" in receta:  # el último beat de A antes del corte se repite, cada vez más bajo
         corte = int(np.interp(receta["eco"], np.linspace(0, 1, BEATS + 1), beats_a))

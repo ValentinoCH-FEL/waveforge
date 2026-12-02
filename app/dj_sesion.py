@@ -60,6 +60,32 @@ def registrar_error(donde, detalle):
         pass
 
 
+_RUTA_CREDITOS = os.path.join(os.path.expanduser("~"), ".waveforge", "dj_creditos.json")
+_creditos = None
+
+
+def _leer_creditos():
+    """{ruta|largo: segundo donde empiezan los créditos (0 = no tiene)}."""
+    global _creditos
+    if _creditos is None:
+        try:
+            with open(_RUTA_CREDITOS, encoding="utf-8") as f:
+                _creditos = json.load(f)
+        except (OSError, ValueError):
+            _creditos = {}
+    return _creditos
+
+
+def _guardar_creditos(datos):
+    try:
+        temporal = _RUTA_CREDITOS + ".tmp"
+        with open(temporal, "w", encoding="utf-8") as f:
+            json.dump(datos, f, ensure_ascii=False)
+        os.replace(temporal, _RUTA_CREDITOS)
+    except OSError:
+        pass
+
+
 def _registrar_error(texto):
     """Los errores de los hilos del DJ van a errores.log (con pythonw no hay consola donde verlos)."""
     try:
@@ -791,7 +817,8 @@ class SesionDJ:
             # primero se anticipa (recomendadas y puntos); la mezcla automática espera, salvo que
             # se acerque el final de la canción o el DJ elija algo
             while (self._anticipando and not parar.is_set() and self._pedido is None and self._ya is None and
-                   (tramo_a["fin"] - tramo_a["pos"]) / SR > self._tiempo_preparar + 45.0):
+                   (min(tramo_a["fin"], ana_a["fin_s"] * SR) - tramo_a["pos"]) / SR > self._tiempo_preparar + 45.0):
+                # (fin_s, no el fin del archivo: si termina con créditos hablados, el cambio va antes)
                 time.sleep(0.5)
             tramo_b = None
             if self._ya is not None:  # «Mezclar ya» antes de que empezara la automática
@@ -879,9 +906,41 @@ class SesionDJ:
         finally:
             self._anticipando = False
 
+    def _quitar_creditos(self, indice, audio, ana):
+        """Si la canción termina con créditos hablados («J Álvarez, el dueño del sistema… Flow
+        Music»), la mezcla termina antes: fin_s pasa al último «uno» de compás antes de que hablen.
+        Whisper escucha solo los últimos 55 s, una vez por canción (queda guardado)."""
+        if not dj_letra.disponible():
+            return
+        c = self.biblioteca[indice]
+        clave = f"{c['ruta']}|{len(audio)}"
+        guardados = _leer_creditos()
+        inicio = guardados.get(clave)
+        if inicio is None:
+            fin = len(audio) / SR
+            desde = max(ana["inicio_s"] + 60.0, fin - 55.0)
+            if desde >= fin - 5.0:
+                return
+            lista = dj_letra.palabras(audio[int(desde * SR):].mean(axis=1), SR, desde)
+            inicio = dj_letra.inicio_de_creditos(lista, fin, (c.get("artista"),)) or 0.0
+            if lista:   # sin palabras pudo fallar Whisper: no se guarda, se vuelve a intentar
+                guardados[clave] = inicio
+                _guardar_creditos(guardados)
+        if inicio and inicio > ana["inicio_s"] + 60.0:
+            beats = np.asarray(ana["beats"])
+            unos = beats[ana["fase"] % 4::4]
+            antes = unos[unos <= inicio - 0.3]
+            corte = float(antes[-1]) if len(antes) else float(inicio)
+            if corte < ana["fin_s"]:
+                ana["fin_s"], ana["creditos_s"] = corte, float(inicio)
+
     def _anticipar_todo(self, tramo_a, sigue, esperar_turno, separar):
         time.sleep(3.0)  # que arranque bien la canción
         indice, audio_a, ana_a = tramo_a["indice"], tramo_a["audio"], tramo_a["analisis"]
+        try:   # primero: si termina con créditos hablados, el cambio va antes (ver _quitar_creditos)
+            self._quitar_creditos(indice, audio_a, ana_a)
+        except Exception as error:  # noqa: BLE001
+            _registrar_error(f"créditos: {error}")
         ruta_a = self.biblioteca[indice]["ruta"]
         largo_max = 2.0 * dj_motor.BEATS * 60.0 / ana_a["bpm"]  # con doble tempo, el doble de beats
         try:
@@ -1381,7 +1440,7 @@ class SesionDJ:
     def parar_preescucha():
         sd.stop()  # detiene solo la pre-escucha: la salida del público es otro stream
 
-    def mezclar_ahora(self, indice_b=None):
+    def mezclar_ahora(self, indice_b=None, _reintento=False):
         """«Mezclar ya»: la transición empieza en el próximo «uno» de compás (unos segundos), con
         la canción elegida, la que ya estaba lista o la primera recomendada. Usa lo que ya está
         separado por adelantado; si no hay, cambia el bajo por ecualizador (instantáneo).
@@ -1399,6 +1458,7 @@ class SesionDJ:
         if indice_b is None or indice_b == indice_a:
             return None
         audio_a = tramo_a["audio"]
+        inicio_reloj = time.time()
         audio_b, ana_b = self._cargar(indice_b)
         ahora = tramo_a["pos"] / SR
         _nota = None
@@ -1408,7 +1468,8 @@ class SesionDJ:
             lb, _nota = dj_juez.elegir(la, opciones)
         except Exception:  # noqa: BLE001
             la, lb = ana_a, ana_b
-        entrar = tramo_a["pos"] / SR + 1.5  # lo que tarda en armarse: entra en el compás siguiente
+        # lo que tarda en armarse (medido la vez anterior): entra en el compás siguiente a eso
+        entrar = tramo_a["pos"] / SR + getattr(self, "_demora_ya", 3.0)
         _receta, _beats, _motivo = dj_versiones.receta_para(self.biblioteca[indice_a], self.biblioteca[indice_b],
                                                              a_mitad=entrar < ana_a["fin_s"] - 40.0)
         plan = dj_motor.planear(la, lb, self._rng, {"sin_bateria": 0, "voz_sobre_ritmo": 0, "eco": 0.2},
@@ -1431,6 +1492,7 @@ class SesionDJ:
         plan["ligero"] = not (dj_motor._de_regiones(regiones_a, max(0, plan["a0"] - SR), plan["a1"] + SR)
                               and regiones_b)
         resultado = dj_motor.preparar(audio_a, la, audio_b, lb, plan)
+        self._demora_ya = float(min(15.0, max(2.0, 1.5 * (time.time() - inicio_reloj))))
         cancion_b = self.biblioteca[indice_b]
         a = self.biblioteca[indice_a]
         registro = {"fecha": time.strftime("%Y-%m-%d %H:%M:%S"), "a": a["titulo"], "b": cancion_b["titulo"],
@@ -1444,10 +1506,16 @@ class SesionDJ:
         tramo_b = self._tramo_cancion(indice_b, audio_b, desde=resultado["b_continua"])
         tramo_b["analisis"] = ana_b
         with self._candado:
-            if not self._tramos or self._tramos[0] is not tramo_a or tramo_a["pos"] >= plan["a0"]:
-                return None  # la canción ya pasó ese compás (raro): no se toca nada
-            tramo_a["fin"] = plan["a0"]
-            self._tramos = [tramo_a, tramo_mezcla, tramo_b]
+            sigue_a = bool(self._tramos) and self._tramos[0] is tramo_a
+            listo = sigue_a and tramo_a["pos"] < plan["a0"]
+            if listo:
+                tramo_a["fin"] = plan["a0"]
+                self._tramos = [tramo_a, tramo_mezcla, tramo_b]
+        if not listo:
+            # tardó más de lo calculado y el compás ya pasó: otra vez, con la demora ya medida
+            if sigue_a and not _reintento:
+                return self.mezclar_ahora(indice_b, _reintento=True)
+            return None
         if en_cola is not None and en_cola["indice"] != indice_b:
             self._sonadas.discard(en_cola["indice"])
         self._sonadas.add(indice_b)
