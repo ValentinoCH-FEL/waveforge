@@ -438,8 +438,12 @@ def _alinear_voces(ana_a, ana_b, j0, beats, paso_a, paso_b, sincronizada, cambio
     # tempos distintos (loop): se repite el último compás de la estrofa de A, cada vez más corto, y
     # B entra en el «uno» un compás antes de su voz (unos 2 s de ritmo solo, nunca más)
     largo = int(sum(TRAMOS_LOOP))
-    i0 = h - 4
-    if i0 < minimo:
+    # si A canta casi hasta el final y el loop no cabe entero, empieza antes (en un «uno»): repite un
+    # compás de la estrofa y la voz de A sigue sonando en el loop (2/12: «Vitamina» no lo armaba y la
+    # nueva entraba sin relevo, 10 s sin voz)
+    i0 = min(h - 4, len(beats_a) - 2 - largo)
+    i0 -= (i0 - ana_a["fase"]) % 4
+    if i0 < max(minimo, 8):
         return nada
     voz_b = max(0, int(np.floor((r + 0.5) / 4.0)) * 4)
     return i0, j0 + max(0, voz_b - 4) * paso_b, 1.0, largo
