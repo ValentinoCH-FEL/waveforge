@@ -47,7 +47,6 @@ call native\build_windows.bat
 
 :ffmpeg
 REM ---- 4. ffmpeg (convertir archivos y descargar) ----
-if defined WAVEFORGE_SOLO_INSTALAR goto :abrir
 where ffmpeg >nul 2>nul && goto :abrir
 echo.
 echo Falta ffmpeg: sin el solo se pueden abrir archivos WAV.
@@ -60,8 +59,6 @@ pause
 exit /b 0
 
 :abrir
-REM El instalador solo prepara todo; no abre la app (la abre el al final si se pide)
-if defined WAVEFORGE_SOLO_INSTALAR exit /b 0
 REM Rutas completas: funciona aunque algo de arriba haya cambiado de carpeta.
 start "" "%~dp0.venv\Scripts\pythonw.exe" "%~dp0app\main.py"
 exit /b 0

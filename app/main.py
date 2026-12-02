@@ -27,6 +27,7 @@ from motor import ErrorMotor, MotorAudio
 from widgets import BotonAnimado
 
 NOMBRE_APP = "Waveforge"
+VERSION = "2.0"
 RAIZ_PROYECTO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ARCHIVO_LOG = os.path.join(RAIZ_PROYECTO, "registro.log")
 
@@ -47,7 +48,7 @@ if sys.platform == "darwin":  # en Mac los atajos van con ⌘ (Command), no con 
 class AppEstudioAudio:
     def __init__(self, root):
         self.root = root
-        self.root.title(NOMBRE_APP)
+        self.root.title(f"{NOMBRE_APP} {VERSION}")
         self.root.geometry("1280x800")
         self.root.minsize(1100, 660)
         tema.aplicar(self.root)

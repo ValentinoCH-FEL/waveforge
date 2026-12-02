@@ -1,5 +1,7 @@
 # Waveforge — Estudio de Audio
 
+**Versión 2.0** (modo DJ). Novedades al final: [Versión 2.0](#versión-20).
+
 Separa cualquier canción (archivo o enlace de YouTube) en voz principal,
 coros e instrumentos con IA, y deja mezclarlos y aplicarles efectos en
 tiempo real. Los efectos se calculan en un motor de filtros en C++
@@ -140,7 +142,7 @@ Guarda un registro (`registro.log`) de lo que se hizo y cuándo.
 
 ## Cómo correrlo
 
-**Instalador:** ver [INSTALAR.md](INSTALAR.md) (doble clic en `Instalar Waveforge (Mac).command` o `Instalar Waveforge (Windows).bat`). Sin instalar: **Windows** `iniciar.bat`, **Mac/Linux** `./iniciar.sh`.
+Por ahora no hay instalador (se quitó en la versión 2.0): **Windows** doble clic en `iniciar.bat`, **Mac/Linux** `./iniciar.sh`.
 
 La primera vez prepara todo solo (tarda varios minutos) y después solo
 abre la app:
@@ -234,3 +236,24 @@ Nada en `main.py` ni en `motor.py` necesita cambiar — por eso esta estructura 
 pensada para, más adelante, convertir esto en un motor de DJ
 personalizado (más efectos, mezcla, detección de BPM, etc.) sin
 reescribir lo que ya funciona.
+
+## Versión 2.0
+
+Modo DJ: arma una noche entera solo, con las canciones de un USB, y deja que el DJ elija.
+
+- **Nunca queda sin voz (relevo de voces).** La intro de la canción nueva empieza debajo de la
+  última estrofa de la que suena, calculada para que la nueva cante justo cuando la otra termina.
+  El ritmo pasa de una a otra en 4 compases (el bajo se cambia en el «uno») y la voz de la que
+  suena no se ecualiza ni se baja durante el cambio. Si la intro de la nueva trae una frase suelta
+  y después música sola, se alinea con la estrofa de corrido.
+- **«Mezclar ya»** no corta: espera el final de la estrofa que suena y ahí canta la nueva.
+- **El punto elegido se obedece.** Si no alcanza a prepararse con la IA, mezcla por ecualizador en
+  ese punto; si igual se pasó, cambia en el compás siguiente (nunca al final de la canción).
+- **Créditos hablados al final** («…Flow Music, estás escuchando…»): el cambio termina antes.
+- **Tempos que no se pueden igualar:** loop que se achica (el último compás se repite cada vez más
+  corto, con filtro) y la nueva entra en el «uno». Ya no hay «corte con eco».
+- **Reglas fijas medidas**, sin aprendizaje automático: la mezcla se decide por cómo calza el
+  ritmo medido en las dos canciones, dónde canta cada una y la versión del edit (IO, Acapella,
+  Coro, Break…).
+- No repite canciones en la noche (ni otra versión de la misma).
+- Sin instalador por ahora: se abre con `iniciar.bat` / `iniciar.sh`.
