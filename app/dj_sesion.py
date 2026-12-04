@@ -1320,16 +1320,17 @@ class SesionDJ:
             else:
                 orden = 3
             candidatos.append((orden, t))
-        return [t for _o, t in sorted(candidatos)]
+        return sorted(candidatos)     # [(orden, segundo)]: 0-1 buenos, 2-3 de respaldo
 
-    def _fin_de_frase(self, ruta, audio, ana, t):
+    def _fin_de_frase(self, ruta, audio, ana, t, ancho=1.0):
         """Dónde termina la frase de A que cierra la parte que acaba en t (ahí canta B): el último
         final de frase del cantante (medio segundo sin voz) entre un compás antes del límite y medio compás después (la frase que
         sigue suele arrancar un poco antes del «uno»). None si en ese tramo canta de corrido, sin
         respirar: cambiar ahí cortaría al cantante a mitad de frase. Separa esos 12 s si hace falta."""
         compas = (8 if ana["bpm"] > 140 else 4) * 60.0 / ana["bpm"]
-        a = int(max(0.0, t - 9.0) * SR)
-        b = int(min(len(audio) / SR, t + 3.0) * SR)
+        antes_c, despues_c = compas * ancho, 0.5 * compas * ancho     # ventana donde buscar el respiro
+        a = int(max(0.0, t - max(9.0, antes_c + 2.0)) * SR)
+        b = int(min(len(audio) / SR, t + max(3.0, despues_c + 1.0)) * SR)
         regiones = self._anticipado.setdefault(ruta, {"audio": audio, "analisis": None, "regiones": []})["regiones"]
         region = next(((r0, r1, p) for r0, r1, p in regiones if r0 <= a and r1 >= b), None)
         if region is None:
@@ -1337,16 +1338,19 @@ class SesionDJ:
             regiones.append(region)
         r0, _r1, pistas = region
         total = sum(pistas[s][a - r0:b - r0] for s in dj_motor.STEMS)
-        tramos = dj_motor.tramos_de_voz(pistas["voz"][a - r0:b - r0], total, a / SR, minimo=0.3, hueco=0.3)
-        if not any(i < t + 0.5 * compas and f > t - compas for i, f in tramos):
+        # detección fina (ventanas de 0,1 s): con 0,25 s una pausa de 0,3 s dentro del verso se
+        # veía como respiro de 0,5 s (4/12, «Flow Natural»)
+        tramos = dj_motor.tramos_de_voz(pistas["voz"][a - r0:b - r0], total, a / SR, ventana=0.1, umbral=0.15,
+                                        minimo=0.2, hueco=0.3)
+        if not any(i < t + despues_c and f > t - antes_c for i, f in tramos):
             antes = [f for _i, f in tramos if f <= t]
             # ahí no canta (parte instrumental): B canta donde A terminó su frase, o en el límite
-            return float(antes[-1]) if antes and antes[-1] >= t - compas else float(t)
+            return float(antes[-1]) if antes and antes[-1] >= t - antes_c else float(t)
         # final de frase: medio segundo o más sin voz (3/12: con 0,25 s tomaba pausas dentro de la
         # misma frase y cortaba al cantante en 13 de 30 cambios), el más cercano al límite
         respiros = [(f, i2 - f) for (_i, f), (i2, _f) in zip(tramos, tramos[1:])
-                    if i2 - f >= 0.5 and t - compas <= f <= t + 0.5 * compas]
-        if tramos and t - compas <= tramos[-1][1] <= t + 0.5 * compas:
+                    if i2 - f >= 0.6 and t - antes_c <= f <= t + despues_c]
+        if tramos and t - antes_c <= tramos[-1][1] <= t + despues_c:
             respiros.append((tramos[-1][1], b / SR - tramos[-1][1]))
         if not respiros:
             return None
@@ -1366,10 +1370,18 @@ class SesionDJ:
         if tope is not None and tope > minimo_s + 5.0:
             hasta = min(hasta, tope)
         malos = dj_gusto.cortes_malos(ruta)         # ahí cortó al cantante: no se vuelve a salir ahí
-        for t in self._limites_para_salir(audio, ana, desde_s, minimo_s, hasta)[:12]:
-            corte = self._fin_de_frase(ruta, audio, ana, t)
-            if corte is not None and corte >= minimo_s - 4.0 and all(abs(corte - m) > 4.0 for m in malos):
-                return corte
+        limites = self._limites_para_salir(audio, ana, desde_s, minimo_s, hasta)
+        buenos = [t for o, t in limites if o <= 1][:8]
+        largo = max(1.0, ana["fin_s"] - desde_s)
+        respaldo = [t for o, t in limites if o >= 2 and (t - desde_s) / largo >= 0.45][:6]
+        # 1) un respiro en un final bueno; 2) si ahí canta de corrido, buscando más ancho alrededor
+        # de esos finales (hasta 4 compases antes); 3) otros límites, pero nunca antes de que suene
+        # casi media canción (4/12: «Flow Callejero» salía en 0:38 de 3:49 por el respaldo)
+        for lista, ancho in ((buenos, 1.0), (buenos, 4.0), (respaldo, 1.0)):
+            for t in lista:
+                corte = self._fin_de_frase(ruta, audio, ana, t, ancho)
+                if corte is not None and corte >= minimo_s - 4.0 and all(abs(corte - m) > 4.0 for m in malos):
+                    return corte
         return None
 
     def _fin_de_verso_medido(self, ruta, desde_s, hasta_s):

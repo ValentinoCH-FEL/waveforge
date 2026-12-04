@@ -782,9 +782,19 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
         f_voz = f
         k = int(np.searchsorted(fraccion, f))
         total_a_v = sum(tramo_a[s] for s in STEMS)
-        voz_a_tramos = tramos_de_voz(tramo_a["voz"], total_a_v, 0.0, minimo=0.3, hueco=0.3)
+        # detección fina y sensible (ventanas de 0,1 s): ante la duda, se deja terminar al cantante
+        voz_a_tramos = tramos_de_voz(tramo_a["voz"], total_a_v, 0.0, ventana=0.1, umbral=0.08,
+                                     minimo=0.2, hueco=0.3)
         t_corte = k / SR
-        sigue = next((fin for ini, fin in voz_a_tramos if ini < t_corte - 0.1 and fin > t_corte + 0.1), None)
+        # una pausa de menos de 0,6 s no es fin de frase (4/12: «Flow Natural» paraba 0,3 s en el
+        # «uno» y seguía la estrofa): se unen esas pausas y, si vuelve a cantar enseguida, sigue
+        unidos = []
+        for ini, fin in voz_a_tramos:
+            if unidos and ini - unidos[-1][1] < 0.6:
+                unidos[-1][1] = fin
+            else:
+                unidos.append([ini, fin])
+        sigue = next((fin for ini, fin in unidos if ini < t_corte + 0.6 and fin > t_corte + 0.05), None)
         if sigue is not None:
             tope = float(np.interp(min(1.0, f + 8.0 / BEATS), fraccion, np.arange(n))) / SR
             fin_voz = min(sigue + 0.15, tope)
@@ -792,6 +802,14 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
             plan["voz_a_sigue_s"] = round(fin_voz - t_corte, 2)
         receta = {"nombre": "Cambio directo", "A": {s: _corte(f) for s in STEMS}, "B": {s: _entra(f) for s in STEMS}}
         receta["A"]["voz"], receta["B"]["voz"] = _corte(f_voz), _entra(f_voz)
+        if plan["sincronizada"] and not ligero:
+            # adelanto (pedido 4/12): 2 compases antes del switch entra solo la batería de B, a tempo,
+            # subiendo hasta su volumen; el oído ya escucha el ritmo nuevo y el cambio no es de golpe.
+            # Sin el bajo ni la voz de B (no chocan dos bajos ni se tapa al cantante de A)
+            f0 = max(0.0, f - 8.0 / BEATS)
+            receta["B"]["bateria"] = _sube(f0, f)
+            receta["nombre"] = "Cambio directo con adelanto de batería"
+            plan["adelanto_s"] = round(float(np.searchsorted(fraccion, f) - np.searchsorted(fraccion, f0)) / SR, 1)
         plan["suich"], plan["corte_voz"] = round(float(f), 3), f_voz
         plan["corte_a_s"] = round((a0 + k) / SR, 2)                       # dónde se cortó A (segundo de A)
         plan["fin_voz_a_s"] = round((a0 + int(np.searchsorted(fraccion, f_voz))) / SR, 2)
