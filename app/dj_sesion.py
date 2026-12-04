@@ -21,6 +21,7 @@ import numpy as np
 import dj_analisis
 import dj_equipo
 import dj_estructura
+import dj_gusto
 import dj_juez
 import dj_letra
 import dj_motor
@@ -701,6 +702,12 @@ class SesionDJ:
                 razones.append(razon_uso)
             elif uso < -0.8:
                 razones.append(razon_uso)
+            gusto, razon_gusto = dj_gusto.pareja(cancion_actual["ruta"], c["ruta"],
+                                                 dj_versiones.familia(cancion_actual["genero"]),
+                                                 dj_versiones.familia(c["genero"]))
+            puntaje += gusto                                                            # tus votos
+            if razon_gusto:
+                razones.insert(0, razon_gusto)
             probada = _pareja_probada(cancion_actual["ruta"], c["ruta"])
             if probada == "fluida":                                                     # ya se probó: queda fluida
                 puntaje += 0.8
@@ -1320,9 +1327,13 @@ class SesionDJ:
         hasta = ana["fin_s"] - 15.0
         if ana.get("ultima_voz_s") is not None:
             hasta = min(hasta, ana["ultima_voz_s"] + 1.0)
+        tope = dj_gusto.tope_salida(ruta)          # votaste que esta canción duró mucho
+        if tope is not None and tope > minimo_s + 5.0:
+            hasta = min(hasta, tope)
+        malos = dj_gusto.cortes_malos(ruta)         # ahí cortó al cantante: no se vuelve a salir ahí
         for t in self._limites_para_salir(audio, ana, desde_s, minimo_s, hasta)[:12]:
             corte = self._fin_de_frase(ruta, audio, ana, t)
-            if corte is not None and corte >= minimo_s - 4.0:
+            if corte is not None and corte >= minimo_s - 4.0 and all(abs(corte - m) > 4.0 for m in malos):
                 return corte
         return None
 
@@ -1710,6 +1721,8 @@ class SesionDJ:
                 bpm_a_lib, bpm_b_lib = self.biblioteca[indice].get("bpm"), cancion_b.get("bpm")
                 if beats_version and not self.estilo and bpm_a_lib and bpm_b_lib                         and dj_motor.compatibles(bpm_a_lib, bpm_b_lib):
                     beats = beats_version   # el largo que pide el edit, solo si los tempos se pueden igualar
+                if not self.estilo:   # votaste mezclas «muy largas»: se acortan (de a 4 beats, mínimo 16)
+                    beats = max(16, int(round(beats * dj_gusto.factor_largo() / 4.0)) * 4)
                 if entrar_s is not None:  # el DJ eligió dónde cambiar: el ritmo de A se mide ahí
                     # la medición fina del ritmo cubre 60 s que terminan en salir_s: tiene que incluir
                     # el punto elegido (si la mezcla es más larga, planear() la acorta para que quepa)

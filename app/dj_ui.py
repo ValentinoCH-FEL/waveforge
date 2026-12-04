@@ -292,6 +292,9 @@ class PestanaDJ(ttk.Frame):
         self.etiqueta_preparacion = _etiqueta(barra, "   Conecta un USB con música: se prepara solo.",
                                               tema.TEXTO_SUAVE, 9, fondo=NEGRO)
         self.etiqueta_preparacion.pack(side="left", padx=10)
+        BotonAnimado(barra, "🎧  Mixes para revisar", self._abrir_mixes, alto=26, estilo="suave",
+                     ayuda="El DJ arma mixes de 20-30 min; tú votas cada cambio y aprende de tus votos").pack(
+            side="right", padx=(4, 10))
         BotonAnimado(barra, "⚙  Opciones", self._alternar_avanzado, alto=26, estilo="suave",
                      ayuda="Salidas de audio (público y auriculares) y estilo aprendido de un DJ").pack(
             side="right", padx=(4, 10))
@@ -1137,6 +1140,14 @@ class PestanaDJ(ttk.Frame):
             self._mezclando = False
 
         threading.Thread(target=trabajo, daemon=True).start()
+
+    def _abrir_mixes(self):
+        import dj_ui_mix
+        ventana = getattr(self, "_ventana_mixes", None)
+        if ventana is not None and ventana.winfo_exists():
+            ventana.lift()
+            return
+        self._ventana_mixes = dj_ui_mix.VentanaMixes(self, self.sesion, self._registrar_log)
 
     def _votar(self, voto):
         cual = self.sesion.calificar(voto)
