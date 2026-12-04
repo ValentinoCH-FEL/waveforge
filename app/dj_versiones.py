@@ -262,10 +262,10 @@ def receta_para(a, b, a_mitad=False):
     if salida_a == "voz":
         return "voz_sobre_ritmo", None, "esta termina en acapella: su voz sobre el ritmo de la nueva"
     if entrada == "ritmo" and salida_a == "ritmo":
-        return "mezcla_larga", 64, "IO con IO: mezcla larga de 16 compases"
+        return "mezcla_larga", 32, "IO con IO: mezcla de 8 compases (con 16 se alargaba)"
     if entrada == "ritmo":
-        # 16 compases: alcanza a llegar a donde la nueva canta (ahí es el cambio fijo)
-        return "mezcla_larga", 64, "la nueva entra solo con ritmo (el cambio fijo es donde la nueva canta)"
+        # 8 compases: la nueva entra sola con ritmo y el relevo se salta lo que sobre de su intro
+        return "mezcla_larga", 32, "la nueva entra solo con ritmo: 8 compases y canta (con 16 se alargaba)"
     if entrada in ("coro", "hype"):
         return "loop", 16, "entra directo al coro: loop que se achica y la nueva entra en el uno"
     return None, None, None

@@ -20,6 +20,7 @@ import numpy as np
 
 import dj_analisis
 import dj_equipo
+import dj_estructura
 import dj_juez
 import dj_letra
 import dj_motor
@@ -83,11 +84,6 @@ def _empalmar(region, nueva):
 # hasta 16 beats desde el «uno» que sigue a la estrofa (que puede estar 4 beats después). Con 8
 # no cabía cuando la nueva canta de entrada (Acapella) y el relevo se perdía.
 SALIR_TRAS_RELEVO = 22
-# cuánto suena cada canción en la mezcla automática: el cambio va en el primer final de estrofa
-# entre LARGO_MIN y LARGO_MAX segundos desde que entró (3/12: «Oye Mi Canto» canta de corrido hasta
-# el 4:30 y sonaba entera, con su outro; un DJ cambia antes, al terminar una estrofa)
-LARGO_MIN = 75.0
-LARGO_MAX = 120.0
 SEGUNDOS_INTRO = 46.0   # cuánto de la intro de una canción se separa por adelantado (desde 2 s antes)
 
 _RUTA_CREDITOS = os.path.join(os.path.expanduser("~"), ".waveforge", "dj_creditos.json")
@@ -1191,46 +1187,80 @@ class SesionDJ:
                 return seguida[0]
         return primera[0]
 
-    @staticmethod
-    def _ventana_salida(tramo_a, ana_a):
-        """(desde_s, hasta_s) donde buscar el final de estrofa para el cambio automático, o None si
-        la canción termina antes (ahí manda su última estrofa, como siempre)."""
-        a = tramo_a["desde_s"] + LARGO_MIN
-        b = tramo_a["desde_s"] + LARGO_MAX
-        if b > ana_a["fin_s"] - 25.0:
-            return None
-        return a, b
+    def _limites_para_salir(self, audio, ana, desde_s, minimo_s, hasta_s):
+        """Los límites entre partes de A (estrofa, coro, puente) donde se puede cambiar, en orden de
+        preferencia y sin segundos fijos: cuánto suena cada canción sale de su propia forma.
+        Primero, el final de un coro después de haber sonado una estrofa (o el segundo coro): como
+        cambia un DJ; si no, después de tres partes con estrofa o coro; si no, el final de cualquier
+        coro; si no, cualquier límite."""
+        partes = dj_estructura.partes(audio, ana)["partes"]
+        candidatos = []
+        for k in range(1, len(partes)):
+            t = partes[k]["t0"]
+            if not (minimo_s <= t <= hasta_s):
+                continue
+            previa = partes[k - 1]
+            # lo que ya sonó de A (sin contar su intro): muchas canciones abren con el coro como
+            # gancho; salir después de ese primer coro la dejaba sonando 30 s (3/12)
+            oidas = [p for p in partes[1:k] if p["t0"] >= desde_s - 2.0]
+            if len(oidas) < 2:
+                continue        # recién empieza: todavía no suena ni una estrofa con su coro
+            estrofa = any(not p["coro"] and p["compases"] >= 8 for p in oidas[:-1])
+            coros = sum(1 for p in oidas if p["coro"])
+            if previa["coro"] and (estrofa or coros >= 2):
+                orden = 0
+            elif len(oidas) >= 3 and (estrofa or coros >= 1):
+                orden = 1
+            elif previa["coro"]:
+                orden = 2
+            else:
+                orden = 3
+            candidatos.append((orden, t))
+        # entre los buenos (coro con estrofa, o tres partes ya sonadas) manda el primero que tenga un
+        # respiro limpio: esperar a un coro mejor dejaba sonar la canción hasta el final
+        return [t for _o, t in sorted((0 if o <= 1 else o, t) for o, t in candidatos)]
 
-    def _corte_automatico(self, ruta, ana, desde_s, hasta_s):
-        """Dónde cortar a A para el cambio automático, entre desde_s y hasta_s, según su voz separada:
-        el primer final de estrofa (2 s o más sin cantar), si no el respiro más largo (0,8 s o más),
-        si no un «uno» de compás (canta de corrido: la voz de A se corta en el compás y entra B).
-        Si ahí no canta (parte instrumental), donde dejó de cantar. None si no está separado."""
-        a, b = int((desde_s - 10.0) * SR), int((hasta_s + 2.0) * SR)
-        for r0, r1, pistas in self._anticipado.get(ruta, {}).get("regiones") or []:
-            if r0 <= max(0, a) and r1 >= b:
-                break
-        else:
-            return None
-        a = max(a, r0)
+    def _fin_de_frase(self, ruta, audio, ana, t):
+        """Dónde termina la frase de A que cierra la parte que acaba en t (ahí canta B): el último
+        final de frase del cantante (medio segundo sin voz) entre un compás antes del límite y medio compás después (la frase que
+        sigue suele arrancar un poco antes del «uno»). None si en ese tramo canta de corrido, sin
+        respirar: cambiar ahí cortaría al cantante a mitad de frase. Separa esos 12 s si hace falta."""
+        compas = (8 if ana["bpm"] > 140 else 4) * 60.0 / ana["bpm"]
+        a = int(max(0.0, t - 9.0) * SR)
+        b = int(min(len(audio) / SR, t + 3.0) * SR)
+        regiones = self._anticipado.setdefault(ruta, {"audio": audio, "analisis": None, "regiones": []})["regiones"]
+        region = next(((r0, r1, p) for r0, r1, p in regiones if r0 <= a and r1 >= b), None)
+        if region is None:
+            region = (a, b, dj_motor.separar_tramo(audio[a:b]))
+            regiones.append(region)
+        r0, _r1, pistas = region
         total = sum(pistas[s][a - r0:b - r0] for s in dj_motor.STEMS)
-        tramos = dj_motor.tramos_de_voz(pistas["voz"][a - r0:b - r0], total, a / SR, minimo=0.5, hueco=0.3)
-        huecos = [(f, i2 - f) for (_i, f), (i2, _f) in zip(tramos, tramos[1:]) if desde_s <= f <= hasta_s]
-        estrofa = next((f for f, h in huecos if h >= 2.0), None)
-        if estrofa is not None:
-            return float(estrofa)
-        respiros = [(h, f) for f, h in huecos if h >= 0.8]
-        if respiros:
-            return float(max(respiros)[1])
-        canta = [(i, f) for i, f in tramos if f > desde_s and i < hasta_s]
-        if not canta:   # parte instrumental: B canta apenas se pueda
-            antes = [f for _i, f in tramos if f <= desde_s]
-            return float(antes[-1]) if antes and antes[-1] > desde_s - 8.0 else float(desde_s)
-        beats = np.asarray(ana["beats"])
-        unos = beats[ana["fase"] % 4::4]
-        medio = 0.5 * (desde_s + hasta_s)
-        cerca = unos[(unos >= desde_s) & (unos <= hasta_s)]
-        return float(cerca[np.argmin(np.abs(cerca - medio))]) if len(cerca) else float(medio)
+        tramos = dj_motor.tramos_de_voz(pistas["voz"][a - r0:b - r0], total, a / SR, minimo=0.3, hueco=0.3)
+        if not any(i < t + 0.5 * compas and f > t - compas for i, f in tramos):
+            antes = [f for _i, f in tramos if f <= t]
+            # ahí no canta (parte instrumental): B canta donde A terminó su frase, o en el límite
+            return float(antes[-1]) if antes and antes[-1] >= t - compas else float(t)
+        # final de frase: medio segundo o más sin voz (3/12: con 0,25 s tomaba pausas dentro de la
+        # misma frase y cortaba al cantante en 13 de 30 cambios), el más cercano al límite
+        respiros = [f for (_i, f), (i2, _f) in zip(tramos, tramos[1:])
+                    if i2 - f >= 0.5 and t - compas <= f <= t + 0.5 * compas]
+        if tramos and t - compas <= tramos[-1][1] <= t + 0.5 * compas:
+            respiros.append(tramos[-1][1])
+        if not respiros:
+            return None
+        return float(min(respiros, key=lambda f: abs(f - t)))
+
+    def _elegir_salida(self, ruta, audio, ana, desde_s, minimo_s):
+        """El punto del cambio automático (dónde termina la última frase de A antes de que cante B):
+        el mejor final de parte que todavía alcanza a prepararse, o None (manda su última estrofa)."""
+        hasta = ana["fin_s"] - 15.0
+        if ana.get("ultima_voz_s") is not None:
+            hasta = min(hasta, ana["ultima_voz_s"] + 1.0)
+        for t in self._limites_para_salir(audio, ana, desde_s, minimo_s, hasta)[:12]:
+            corte = self._fin_de_frase(ruta, audio, ana, t)
+            if corte is not None and corte >= minimo_s - 4.0:
+                return corte
+        return None
 
     def _fin_de_verso_medido(self, ruta, desde_s, hasta_s):
         """Primer final de estrofa medido en la voz separada (donde la voz termina y respira) entre
@@ -1245,12 +1275,12 @@ class SesionDJ:
         indice, audio_a, ana_a = tramo_a["indice"], tramo_a["audio"], tramo_a["analisis"]
         ruta_a = self.biblioteca[indice]["ruta"]
         try:
-            # 0) dónde va el cambio automático (final de estrofa entre 1:15 y 2:00 de canción): lo
-            #    primero, porque la mezcla se empieza a preparar casi apenas entra la canción
-            ventana = None if self.estilo else self._ventana_salida(tramo_a, ana_a)
-            if ventana is not None and self.equipo.get("separar_con_ia", True):
-                separar(ruta_a, audio_a, ventana[0] - 10.0, ventana[1] + 3.0)
-                salida = self._corte_automatico(ruta_a, ana_a, *ventana)
+            # 0) dónde va el cambio automático: al terminar una parte de la canción (de preferencia un
+            #    coro, después de alguna estrofa), leída de su forma; nunca a mitad de una frase.
+            #    Lo primero, porque la mezcla se empieza a preparar apenas se sabe el punto
+            if not self.estilo and self.equipo.get("separar_con_ia", True) and esperar_turno():
+                salida = self._elegir_salida(ruta_a, audio_a, ana_a, tramo_a["desde_s"],
+                                             tramo_a["pos"] / SR + self._tiempo_preparar + 15.0)
                 if salida is not None:
                     ana_a["salida_auto_s"] = salida
             recomendadas = [r["indice"] for r in self.recomendar(3)]
@@ -1658,25 +1688,13 @@ class SesionDJ:
                 inicio_min = ahora_s + (20.0 if ya_separado else self._tiempo_preparar) + 5.0
                 cambio_voz = None
                 salida = None
-                ventana = None if (entrar_s is not None or _rapido or self.estilo) \
-                    else self._ventana_salida(tramo_a, ana_a)
-                if ventana is not None:
-                    # cambio automático: el primer final de estrofa entre 1:15 y 2:00 de canción (si ya
-                    # pasó ese punto, el primero que todavía alcanza a prepararse, hasta 30 s después)
-                    desde_v = max(ventana[0], inicio_min + 2.0)
-                    hasta_v = max(ventana[1], desde_v + 30.0)
-                    ruta_a = self.biblioteca[indice]["ruta"]
+                if entrar_s is None and not (_rapido or self.estilo) and self.equipo.get("separar_con_ia", True):
+                    # cambio automático: al terminar una parte de A (ver _elegir_salida); si el punto
+                    # anticipado ya no alcanza a prepararse, el siguiente final de parte que sí
                     salida = ana_a.get("salida_auto_s")
-                    if salida is None or salida < desde_v:
-                        salida = self._corte_automatico(ruta_a, ana_a, desde_v, hasta_v)
-                        if salida is None and self.equipo.get("separar_con_ia", True) \
-                                and hasta_v < ana_a["fin_s"] - 20.0:
-                            entrada_a = self._anticipado.setdefault(ruta_a, {"audio": audio_a, "analisis": ana_a,
-                                                                             "regiones": []})
-                            i0_a = max(0, int((desde_v - 10.0) * SR))
-                            i1_a = min(len(audio_a), int((hasta_v + 3.0) * SR))
-                            entrada_a["regiones"].append((i0_a, i1_a, dj_motor.separar_tramo(audio_a[i0_a:i1_a])))
-                            salida = self._corte_automatico(ruta_a, ana_a, desde_v, hasta_v)
+                    if salida is None or salida < inicio_min + 2.0:
+                        salida = self._elegir_salida(self.biblioteca[indice]["ruta"], audio_a, ana_a,
+                                                     tramo_a["desde_s"], inicio_min + 2.0)
                     if salida is not None and ana_a.get("ultima_voz_s") is not None \
                             and salida >= ana_a["ultima_voz_s"]:
                         salida = None    # su última estrofa llega antes: manda esa
@@ -1684,6 +1702,7 @@ class SesionDJ:
                     cambio_voz = entrar_s if entrar_s is not None else (salida or ana_a.get("ultima_voz_s"))
                     if cambio_voz is not None and cambio_voz < inicio_min + 2.0:
                         cambio_voz = None           # ya no da el tiempo: como siempre
+                ana_a["cambio_usado_s"] = cambio_voz   # (para revisar después dónde cortó)
                 if cambio_voz is not None:
                     salir_s = cambio_voz + SALIR_TRAS_RELEVO * 60.0 / ana_a["bpm"] + 3.0
                 elif salida is not None and salida >= inicio_min + 2.0:
