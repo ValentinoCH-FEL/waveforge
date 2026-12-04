@@ -536,7 +536,34 @@ def perfil_instrumentos(ruta, dur=None):
     resto = audio.T - sum(partes[k] for k in partes if k in energia)
     energia["otros"] = float(np.mean(np.square(resto, dtype=np.float64)))
     total = sum(energia.values()) + 1e-12
-    return {k: round(energia[k] / total, 3) for k in INSTRUMENTOS}
+    perfil = {k: round(energia[k] / total, 3) for k in INSTRUMENTOS}
+    if "voz" in partes:   # con la misma separación: la huella de la voz de quien canta
+        try:
+            perfil["_voz"] = huella_de_voz(partes["voz"], audio.T)
+        except Exception:  # noqa: BLE001
+            perfil["_voz"] = None
+    return perfil
+
+
+def huella_de_voz(voz, mezcla):
+    """Cómo suena quien canta (para reconocer al cantante aunque el nombre del archivo no lo diga):
+    el timbre (MFCC promedio y su variación) y el tono medio de la voz, solo en los momentos donde
+    canta. voz y mezcla: [2, n] a SR. None si en ese tramo casi no canta."""
+    import librosa
+    from scipy.signal import resample_poly
+
+    v = resample_poly(np.asarray(voz, dtype=np.float32).mean(axis=0), 1, 2)
+    m = resample_poly(np.asarray(mezcla, dtype=np.float32).mean(axis=0), 1, 2)
+    sr, hop = SR // 2, 512
+    ev = librosa.feature.rms(y=v, hop_length=hop)[0] ** 2
+    em = librosa.feature.rms(y=m, hop_length=hop)[0] ** 2
+    canta = (ev > 0.15 * em[:len(ev)]) & (ev > 1e-6)
+    if canta.sum() * hop / sr < 2.0:
+        return None
+    mfcc = librosa.feature.mfcc(y=v, sr=sr, n_mfcc=20, hop_length=hop)[1:, :len(canta)][:, canta]
+    f0 = librosa.yin(v, fmin=70, fmax=700, sr=sr, frame_length=2048, hop_length=hop)[:len(canta)][canta]
+    return {"mfcc": [round(float(x), 3) for x in np.concatenate([mfcc.mean(axis=1), mfcc.std(axis=1)])],
+            "tono_hz": round(float(np.median(f0)), 1), "segundos": round(float(canta.sum() * hop / sr), 1)}
 
 
 def perfil_seguro(ruta):

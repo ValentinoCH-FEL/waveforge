@@ -19,6 +19,7 @@ import time
 import numpy as np
 
 import dj_analisis
+import dj_artistas
 import dj_equipo
 import dj_estructura
 import dj_gusto
@@ -467,7 +468,8 @@ class SesionDJ:
 
         if not self.equipo.get("separar_con_ia", True):
             return  # en equipos modestos llevaría horas: el copiloto funciona igual sin ella
-        faltan = [c for c in self.biblioteca if c["bpm"] is not None and not c.get("instrumentos")]
+        faltan = [c for c in self.biblioteca if c["bpm"] is not None
+                  and (not c.get("instrumentos") or "_voz" not in c["instrumentos"])]   # (4/12: + huella de voz)
         if not faltan:
             return
         procesos = max(1, min(3, int(self.equipo.get("nucleos", 2)) // 2))
@@ -649,6 +651,7 @@ class SesionDJ:
             bpm_actual = cancion_actual["bpm_salida"]
         if self._escala_timbre is None:
             self._escala_timbre = dj_analisis.escala_timbre(self.biblioteca)
+        indice_art = self._indice_artistas()
         lista = []
         for i in candidatas:
             c = self.biblioteca[i]
@@ -683,10 +686,14 @@ class SesionDJ:
                 puntaje -= 0.06 * abs(delta)                                            # energía parecida
                 razones.append("misma energía" if abs(delta) < 2 else
                                ("sube la energía" if delta > 0 else "baja la energía"))
-            if c["artista"] and c["artista"] == cancion_actual["artista"]:
-                razones.append("mismo artista")
-                if self.preferir_artista:
-                    puntaje += 1.0
+            # quién canta (4/12): mismo artista aunque el nombre venga distinto («Wisin & Yandel» y
+            # «Wisin Y Yandel Ft. Don Omar»), artistas que cantaron juntos, o la misma voz
+            extra_art, razon_art = dj_artistas.conexion(indice_art, actual, i, cancion_actual, c)
+            puntaje += extra_art
+            if razon_art:
+                razones.append(razon_art)
+            if extra_art >= 0.8 and self.preferir_artista:
+                puntaje += 1.0
             extra, razon = dj_versiones.puntaje_de_version(cancion_actual, c)
             if not dj_motor.compatibles(bpm_actual, c["bpm"]):
                 # con tempos que no calzan no se enciman: la versión ayuda poco (corte con eco igual)
@@ -727,6 +734,18 @@ class SesionDJ:
                 vistos.add(g)
                 unica.append(r)
         return unica
+
+    def _indice_artistas(self):
+        """Artistas, colaboraciones y huellas de voz de la biblioteca (se rehace si cambió)."""
+        clave = (id(self.biblioteca), len(self.biblioteca),
+                 sum(1 for c in self.biblioteca if isinstance(c.get("instrumentos"), dict)
+                     and c["instrumentos"].get("_voz")))
+        if getattr(self, "_cache_artistas", (None, None))[0] != clave:
+            try:
+                self._cache_artistas = (clave, dj_artistas.indexar(self.biblioteca))
+            except Exception:  # noqa: BLE001
+                self._cache_artistas = (clave, None)
+        return self._cache_artistas[1]
 
     def recomendar(self, cuantas=5):
         """Las mejores canciones para seguir a la que suena, con sus razones (el copiloto).

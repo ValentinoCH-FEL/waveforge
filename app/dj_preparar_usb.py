@@ -4,7 +4,9 @@ dj_preparar_usb.py — prepara una carpeta o USB entero para el modo DJ, de una 
 Hace lo mismo que el programa hace solo en segundo plano, pero usando todo el procesador:
   1. análisis rápido de cada canción (tempo, tonalidad, energía, huella de batería);
   2. huella de instrumentos (la IA separa 20 s de cada canción: voz, batería, bajo, guitarra,
-     piano y metales). Es lo lento: ~15 s por canción repartidos en varios procesos.
+     piano y metales) y la huella de la voz de quien canta (timbre y tono). Es lo lento: ~15 s
+     por canción repartidos en varios procesos;
+  3. análisis completo y la estructura (estrofas y coros) de cada canción, a la caché de disco.
 Lo hecho se guarda y no se repite: si se corta, se vuelve a correr y sigue donde quedó.
 
 Uso (desde la carpeta del proyecto, con el .venv):
@@ -37,6 +39,8 @@ def _completo(ruta):
         import dj_versiones
         ana = dj_analisis.analisis_completo(audio, dj_versiones.leer(ruta).get("bpm_nombre"))
         dj_analisis.grilla_local(audio, ana["inicio_s"], ana["inicio_s"] + 60.0, ana["bpm"])
+        import dj_estructura
+        dj_estructura.partes(audio, ana)   # estrofas y coros: de dónde sale cada cambio
         return ruta, True, None
     except Exception as error:  # noqa: BLE001
         return ruta, False, str(error)
@@ -75,10 +79,10 @@ def preparar(carpeta, procesos):
 
     # 2) huella de instrumentos (lo lento)
     faltan = [r for r in rutas if (dj_analisis.en_cache(r) or {}).get("bpm")
-              and not (dj_analisis.en_cache(r) or {}).get("instrumentos")]
+              and "_voz" not in ((dj_analisis.en_cache(r) or {}).get("instrumentos") or {})]
     inicio, hechas, errores = time.time(), 0, 0
     if faltan:
-        print(f"Huella de instrumentos de {len(faltan)} canciones con {procesos} procesos…", flush=True)
+        print(f"Huella de instrumentos y voz de {len(faltan)} canciones con {procesos} procesos…", flush=True)
         with ProcessPoolExecutor(max_workers=procesos) as pool:
             for futuro in as_completed([pool.submit(_perfil, r) for r in faltan]):
                 ruta, perfil, error = futuro.result()
