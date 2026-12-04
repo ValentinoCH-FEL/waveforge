@@ -1189,6 +1189,20 @@ class SesionDJ:
                 return dj_motor.tramos_de_voz(pistas["voz"][a2 - r0:b - r0], total, a2 / SR), b / SR
         return None
 
+    def _canta_en(self, ruta, desde_s, hasta_s):
+        """Qué fracción del tramo tiene voz (ventanas de 0,1 s), según lo ya separado; None si no
+        está separado."""
+        a, b = int(desde_s * SR), int(hasta_s * SR)
+        for r0, r1, pistas in self._anticipado.get(ruta, {}).get("regiones") or []:
+            if r0 <= a and r1 >= b and b - a >= SR // 10:
+                paso = SR // 10
+                k = (b - a) // paso
+                voz = np.square(pistas["voz"][a - r0:a - r0 + k * paso]).reshape(k, paso, -1).mean(axis=(1, 2))
+                total = np.square(sum(pistas[s][a - r0:a - r0 + k * paso] for s in dj_motor.STEMS)
+                                  ).reshape(k, paso, -1).mean(axis=(1, 2))
+                return float(np.mean((voz > 0.15 * total) & (voz > 1e-5)))
+        return None
+
     def _voz_en_seguido(self, ruta, desde_s, hasta_s):
         """Como _voz_en, pero si lo separado está en partes seguidas (la intro y lo que sigue), las
         junta: ([(inicio_s, fin_s)], hasta dónde se sabe) o None."""
@@ -1311,8 +1325,8 @@ class SesionDJ:
             sonado = (t - desde_s) / largo
             if previo["coro"] and coros >= 2:
                 orden = 0       # estrofa-coro-estrofa-coro: como cambia un DJ
-            elif previo["coro"] and coros >= 1 and verso >= 8 and sonado >= 0.5:
-                orden = 0       # un solo coro, pero ya sonó media canción
+            elif previo["coro"] and coros >= 1 and verso >= 8 and sonado >= 0.4:
+                orden = 0       # un solo coro, pero ya sonó el 40 % de la canción
             elif coros >= 2 or sonado >= 0.6:
                 orden = 1
             elif previo["coro"] and verso >= 8:
@@ -1371,14 +1385,24 @@ class SesionDJ:
             hasta = min(hasta, tope)
         malos = dj_gusto.cortes_malos(ruta)         # ahí cortó al cantante: no se vuelve a salir ahí
         limites = self._limites_para_salir(audio, ana, desde_s, minimo_s, hasta)
-        buenos = [t for o, t in limites if o <= 1][:8]
         largo = max(1.0, ana["fin_s"] - desde_s)
-        respaldo = [t for o, t in limites if o >= 2 and (t - desde_s) / largo >= 0.45][:6]
-        # 1) un respiro en un final bueno; 2) si ahí canta de corrido, buscando más ancho alrededor
-        # de esos finales (hasta 4 compases antes); 3) otros límites, pero nunca antes de que suene
-        # casi media canción (4/12: «Flow Callejero» salía en 0:38 de 3:49 por el respaldo)
-        for lista, ancho in ((buenos, 1.0), (buenos, 4.0), (respaldo, 1.0)):
-            for t in lista:
+        parte = lambda t: (t - desde_s) / largo
+        TOPE = 0.72   # (4/12) se prefiere salir antes del 72 % de la canción: salía al 74 % en promedio
+        buenos = [t for o, t in limites if o <= 1]
+        respaldo = [t for o, t in limites if o >= 2 and 0.4 <= parte(t) <= TOPE]
+        # sin límite de parte con respiro: cualquier final de frase entre el 45 % y el tope (cada 2 compases)
+        compas = (8 if ana["bpm"] > 140 else 4) * 60.0 / ana["bpm"]
+        barrido = list(np.arange(desde_s + 0.45 * largo, desde_s + TOPE * largo, 2 * compas))
+        pasadas = (([t for t in buenos if parte(t) <= TOPE], 1.0), ([t for t in buenos if parte(t) <= TOPE], 4.0),
+                   (respaldo, 1.0), (respaldo, 4.0), (barrido, 1.0),
+                   ([t for t in buenos if parte(t) > TOPE], 1.0), ([t for t in buenos if parte(t) > TOPE], 4.0))
+        # 1) un respiro en un final bueno; 2) si ahí canta de corrido, más ancho alrededor (hasta 4
+        # compases antes); 3) otros límites entre el 40 % y el tope; 4) cualquier fin de frase en ese
+        # tramo; 5) recién ahí, finales buenos más tardíos. Nunca a mitad de frase (_fin_de_frase)
+        for lista, ancho in pasadas:
+            for t in lista[:10]:
+                if not (minimo_s <= t <= hasta):
+                    continue
                 corte = self._fin_de_frase(ruta, audio, ana, t, ancho)
                 if corte is not None and corte >= minimo_s - 4.0 and all(abs(corte - m) > 4.0 for m in malos):
                     return corte
@@ -1874,8 +1898,11 @@ class SesionDJ:
                 if not ligero and entrar_s is None and not self.estilo and plan["sincronizada"]                         and plan.get("voz_alineada") is not None                         and self._quiere_loop(audio_b, ana_b, voz_b_s, por_version):
                     # en vez del relevo cruzado, el loop que se achica sobre la última frase de A
                     con_loop = dj_motor.plan_loop(fin_a, ini_b, cambio_voz, voz_b_s, inicio_min)
-                    if con_loop is not None and min(dj_motor.grillas_confiables(
-                            audio_a, fin_a, audio_b, ini_b, con_loop)) >= dj_motor.GRILLA_MINIMA:
+                    # el loop repite el comienzo de ese compás: tiene que tener al cantante, si no
+                    # quedaban 9-13 s sin voz (4/12, «440» y «468»)
+                    beat_a = 60.0 / fin_a["bpm"]
+                    if con_loop is not None and (self._canta_en(self.biblioteca[indice]["ruta"], con_loop["a0"] / SR,
+                                                                con_loop["a0"] / SR + beat_a) or 0.0) >= 0.5                             and min(dj_motor.grillas_confiables(audio_a, fin_a, audio_b, ini_b, con_loop))                             >= dj_motor.GRILLA_MINIMA:
                         plan = con_loop
                 if not plan.get("loop_voz"):
                     self._aplicar_version(plan, por_version, motivo_version, ligero)

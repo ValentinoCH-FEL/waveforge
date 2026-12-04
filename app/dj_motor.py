@@ -794,9 +794,22 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
                 unidos[-1][1] = fin
             else:
                 unidos.append([ini, fin])
-        sigue = next((fin for ini, fin in unidos if ini < t_corte + 0.6 and fin > t_corte + 0.05), None)
+        tope = float(np.interp(min(1.0, f + 8.0 / BEATS), fraccion, np.arange(n))) / SR
+        corrida = next(((ini, fin) for ini, fin in unidos if ini < t_corte + 0.6 and fin > t_corte + 0.05), None)
+        sigue = None
+        if corrida is not None:
+            ini, fin = corrida
+            callado = ini >= t_corte - 0.05
+            if fin + 0.15 <= tope:
+                sigue = fin                      # le falta un trozo corto: que lo termine
+            elif not callado:
+                # está a media frase y la frase es larga: termina en su próxima pausa (aunque corta)
+                pausas = [y for (_x, y), (x2, _y) in zip(voz_a_tramos, voz_a_tramos[1:])
+                          if t_corte < y <= tope - 0.15 and x2 - y >= 0.15]
+                sigue = pausas[0] if pausas else tope - 0.15
+            # callado y lo que viene es una frase larga: NO se alarga (empezaría un verso nuevo
+            # y quedaba cortado en el tope: 4/12, 4 de 30 cambios)
         if sigue is not None:
-            tope = float(np.interp(min(1.0, f + 8.0 / BEATS), fraccion, np.arange(n))) / SR
             fin_voz = min(sigue + 0.15, tope)
             f_voz = float(np.interp(min(n - 1, int(fin_voz * SR)), np.arange(n), fraccion))
             plan["voz_a_sigue_s"] = round(fin_voz - t_corte, 2)
