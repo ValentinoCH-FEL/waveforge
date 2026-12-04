@@ -16,6 +16,7 @@ import time
 import numpy as np
 
 import dj_analisis
+import dj_motor
 import dj_versiones
 from dj_analisis import SR
 
@@ -139,7 +140,7 @@ def generar(base, minutos=25, genero=None, carpeta=None, al_avance=None, parar=N
                 continue
             fallidas = 0
             mezcla = s._tramos[1]
-            pieza_a = audio_a[tramo_a["pos"]:tramo_a["fin"]]
+            pieza_a = audio_a[tramo_a["pos"]:tramo_a["fin"]] * np.float32(dj_motor.ganancia(audio_a))
             piezas.append(pieza_a)
             total += len(pieza_a) / SR
             registro = mezcla["registro"]
@@ -161,7 +162,7 @@ def generar(base, minutos=25, genero=None, carpeta=None, al_avance=None, parar=N
             ana_a = dict(tramo_b["analisis"])
             tramo_a["analisis"] = ana_a
         # la última suena un rato y se apaga
-        cola = audio_a[tramo_a["pos"]:tramo_a["pos"] + 40 * SR].copy()
+        cola = audio_a[tramo_a["pos"]:tramo_a["pos"] + 40 * SR] * np.float32(dj_motor.ganancia(audio_a))
         rampa = np.linspace(1.0, 0.0, min(len(cola), 8 * SR))[:, None]
         cola[-len(rampa):] *= rampa
         piezas.append(cola)
@@ -171,7 +172,7 @@ def generar(base, minutos=25, genero=None, carpeta=None, al_avance=None, parar=N
     al_avance(0.99, "Guardando el MP3...")
     nombre = time.strftime("Mix %Y-%m-%d %H%M")
     ruta_mp3 = os.path.join(carpeta, nombre + ".mp3")
-    _mp3(np.concatenate([p.astype(np.float32) for p in piezas]), ruta_mp3)
+    _mp3(dj_motor._limitar(np.concatenate([p.astype(np.float32) for p in piezas])), ruta_mp3)
     datos = {"nombre": nombre, "mp3": os.path.basename(ruta_mp3), "creado": time.time(),
              "minutos": round(total / 60.0, 1), "genero": genero or "Variado", "aprobado": False,
              "cambios": cambios}

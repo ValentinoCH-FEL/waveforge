@@ -254,6 +254,32 @@ def planear(ana_a, ana_b, rng, pesos=None, beats=BEATS, salir_s=None, entrar_s=N
             "a0": int(round(beats_a[i0] * SR)), "a1": int(round(beats_a[i0 + beats * paso_a] * SR))}
 
 
+def plan_loop(ana_a, ana_b, cambio_voz_s, voz_b_s, inicio_min_s=None):
+    """El loop que se achica en el relevo de voces: repite el último compás cantado de A (la
+    tensión sube sobre su última frase) y B entra entera en el «uno» donde empieza a cantar.
+    Solo con tempos que se pueden igualar. Devuelve un plan o None si no cabe."""
+    paso_a, paso_b, diferencia = relacion_tempo(ana_a["bpm"], ana_b["bpm"])
+    if diferencia > MAX_DIFERENCIA_TEMPO or cambio_voz_s is None or voz_b_s is None:
+        return None
+    ba, bb = np.asarray(ana_a["beats"]), np.asarray(ana_b["beats"])
+    n = int(sum(TRAMOS_LOOP))
+    beat_a = float(np.median(np.diff(ba))) * paso_a
+    # el compás de A que se repite: el que empieza al menos 2 beats antes del fin de su frase (trae voz)
+    k = int(np.searchsorted(ba, cambio_voz_s - 2.0 * beat_a)) - 1
+    i0 = k - (k - ana_a["fase"]) % (4 * paso_a)
+    if i0 < 8 or i0 + n * paso_a + 1 >= len(ba) or (inicio_min_s is not None and ba[i0] < inicio_min_s):
+        return None
+    # B entra (después del loop) en el «uno» de compás donde empieza a cantar o justo antes
+    m = int(np.searchsorted(bb, voz_b_s - 0.1))
+    m -= (m - ana_b["fase"]) % (4 * paso_b)
+    j0 = m - n * paso_b
+    if j0 < 0 or m + 4 >= len(bb):
+        return None
+    return {"i0": i0, "j0": j0, "receta": "loop", "sincronizada": True, "beats": n, "voz_alineada": None,
+            "paso_a": paso_a, "paso_b": paso_b, "loop_voz": True, "forzada": True,
+            "a0": int(round(ba[i0] * SR)), "a1": int(round(ba[i0 + n * paso_a] * SR))}
+
+
 def separar_ligero(audio):
     """Para equipos modestos: sin IA. El bajo se separa con un filtro de graves (lo que hace un DJ
     con la perilla de bajos de la consola) y todo lo demás queda en "otros". Es instantáneo y las
@@ -301,6 +327,31 @@ def _muestrear(pista, posiciones):
     """Lee pista ([n, 2]) en posiciones fraccionarias (cambio de velocidad). Fuera de rango: silencio."""
     x = np.arange(len(pista))
     return np.stack([np.interp(posiciones, x, pista[:, c], left=0.0, right=0.0) for c in (0, 1)], axis=1)
+
+
+NIVEL_OBJETIVO = 0.3          # volumen de las partes fuertes de cada canción (RMS, ~ -10,5 dBFS; con
+                              # 0,2 casi todas bajaban 6 dB). Lo que pase de 0,8 lo dobla _limitar
+SUICH = True                  # el cambio es directo, en el «uno»: sale una y entra la otra (pedido 4/12)
+_niveles = {}
+
+
+def ganancia(audio):
+    """Cuánto subir o bajar una canción para que todas suenen igual de fuertes: se mide el volumen
+    de sus partes fuertes (el 90 % más alto de ventanas de 3 s, como el coro) y se lleva a
+    NIVEL_OBJETIVO. Así en el cambio ninguna baja ni sube: las dos ya vienen al mismo volumen."""
+    clave = (id(audio), len(audio))
+    if clave not in _niveles:
+        paso = 3 * SR
+        k = len(audio) // paso
+        if k < 2:
+            g = 1.0
+        else:
+            rms = np.sqrt(np.square(audio[:k * paso].astype(np.float32)).reshape(k, paso, -1).mean(axis=(1, 2)))
+            g = float(np.clip(NIVEL_OBJETIVO / (np.percentile(rms, 90) + 1e-9), 0.3, 1.8))
+        if len(_niveles) > 64:
+            _niveles.clear()
+        _niveles[clave] = g
+    return _niveles[clave]
 
 
 def _envolvente(puntos, fraccion):
@@ -673,8 +724,10 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
         return None
 
     # --- las pistas de los dos tramos, alineadas beat a beat ---
-    tramo_a = {s: stems_a[s][a0 - a_desde:a0 - a_desde + n] for s in STEMS}
-    tramo_b = {s: _muestrear(stems_b[s], origen_b - b_desde).astype(np.float32) for s in STEMS}
+    g_a, g_b = np.float32(ganancia(audio_a)), np.float32(ganancia(audio_b))   # las dos al mismo volumen
+    plan["ganancia_a"], plan["ganancia_b"] = round(float(g_a), 3), round(float(g_b), 3)
+    tramo_a = {s: stems_a[s][a0 - a_desde:a0 - a_desde + n] * g_a for s in STEMS}
+    tramo_b = {s: _muestrear(stems_b[s], origen_b - b_desde).astype(np.float32) * g_b for s in STEMS}
 
     # --- voz continua: si A está cantando, su voz sigue entera sobre el ritmo de B hasta que B canta ---
     voz_continua = None
@@ -715,6 +768,34 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
                 receta, plan["receta"] = puente, "puente_instrumento"
                 RECETAS["puente_instrumento"]["nombre"] = puente["nombre"]
 
+    # --- SWITCH (pedido 4/12): nada de bajar una mientras sube la otra. Sale A entera y entra B entera
+    #     en un «uno»: donde se pasan la voz (relevo, voz continua) o en el «uno» de la mitad. El loop
+    #     y el eco ya son así; la acapella sobre el ritmo necesita encimarse y se respeta ---
+    if SUICH and not receta.get("loop") and plan["receta"] not in ("eco", "eco_libre", "entrada_acapella",
+                                                                     "voz_sobre_ritmo"):
+        f = plan.get("corte_voz")
+        if f is None or not 0.0 < f < 1.0:
+            f = 0.5
+        # nunca a mitad de una palabra: si A está cantando justo en el «uno» del cambio, su voz sigue
+        # sola (sobre el ritmo de B) hasta que termina esa frase, máximo 2 compases; la voz de B
+        # entra recién ahí, para que no canten los dos a la vez
+        f_voz = f
+        k = int(np.searchsorted(fraccion, f))
+        total_a_v = sum(tramo_a[s] for s in STEMS)
+        voz_a_tramos = tramos_de_voz(tramo_a["voz"], total_a_v, 0.0, minimo=0.3, hueco=0.3)
+        t_corte = k / SR
+        sigue = next((fin for ini, fin in voz_a_tramos if ini < t_corte - 0.1 and fin > t_corte + 0.1), None)
+        if sigue is not None:
+            tope = float(np.interp(min(1.0, f + 8.0 / BEATS), fraccion, np.arange(n))) / SR
+            fin_voz = min(sigue + 0.15, tope)
+            f_voz = float(np.interp(min(n - 1, int(fin_voz * SR)), np.arange(n), fraccion))
+            plan["voz_a_sigue_s"] = round(fin_voz - t_corte, 2)
+        receta = {"nombre": "Cambio directo", "A": {s: _corte(f) for s in STEMS}, "B": {s: _entra(f) for s in STEMS}}
+        receta["A"]["voz"], receta["B"]["voz"] = _corte(f_voz), _entra(f_voz)
+        plan["suich"], plan["corte_voz"] = round(float(f), 3), f_voz
+        plan["corte_a_s"] = round((a0 + k) / SR, 2)                       # dónde se cortó A (segundo de A)
+        plan["fin_voz_a_s"] = round((a0 + int(np.searchsorted(fraccion, f_voz))) / SR, 2)
+
     # --- igualar volumen: cada canción viene grabada a un volumen distinto. Durante el cambio, A
     #     se lleva de a poco (2 beats) al volumen de B: suenan con la misma intensidad y, cuando B
     #     queda sola, sigue igual de fuerte (B no se toca, así no salta al terminar la mezcla) ---
@@ -723,7 +804,9 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
     total_a = sum(tramo_a[s] for s in STEMS)
     total_b = sum(tramo_b[s] for s in STEMS)
     mitad = n // 2
-    igualar = float(np.clip(_rms(total_b[mitad:]) / _rms(total_a[:mitad]), 0.5, 2.0))
+    # (desde el 4/12 cada canción ya viene a su volumen parejo con ganancia(): no se lleva A a B
+    #  durante el cambio, que se oía como que una bajaba y la otra subía)
+    igualar = 1.0
     ganancia_a = np.interp(fraccion, [0.0, 2.0 / BEATS], [1.0, igualar]).astype(np.float32)[:, None]
     # la voz de A casi no se baja (como mucho 1 dB): si la intro de B suena más suave, bajar la voz
     # de A la hacía perderse entre los dos ritmos (medido el 2/12: quedaba 4 dB más baja)
@@ -746,7 +829,7 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
     #     balance con que suena B, como un DJ con las perillas del ecualizador: durante el cambio
     #     las dos suenan con la energía y las frecuencias de la canción que entra. Solo la música:
     #     la voz de A no se ecualiza (la intro de B no tiene voz y le bajaba los medios a la voz) ---
-    if plan.get("edit"):   # los edits de DJ ya vienen masterizados para mezclarse: no se ecualizan
+    if plan.get("edit") or plan.get("suich"):   # edits ya masterizados / switch: A suena tal cual hasta el cambio
         bandas = None
     else:
         parte_a, bandas = _igualar_bandas(parte_a, (total_a - tramo_a["voz"])[:mitad],
@@ -757,7 +840,7 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
     if receta.get("loop"):   # B entra entera justo después, en el «uno»
         fuente_loop = _compas_para_loop(audio_a, ana_a["beats"], plan["i0"])
         plan["compas_loop"] = round((fuente_loop - a0) / SR, 2)   # 0 = el de la transición
-        mezcla += _loop_que_se_achica(audio_a, a0, beats_a, n, fuente_loop) * ganancia_a
+        mezcla += _loop_que_se_achica(audio_a, a0, beats_a, n, fuente_loop) * ganancia_a * g_a
 
     if "eco" in receta:  # el último beat de A antes del corte se repite, cada vez más bajo
         corte = int(np.interp(receta["eco"], np.linspace(0, 1, BEATS + 1), beats_a))
@@ -781,7 +864,7 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
         m = int(SEGUNDOS_VUELTA * SR)
         velocidad = np.linspace(v_final, 1.0, m)
         posiciones = fin_b + np.cumsum(velocidad) - velocidad[0]
-        cola = _muestrear(audio_b[b_continua - 2:int(posiciones[-1]) + 4], posiciones - (b_continua - 2)).astype(np.float32)
+        cola = _muestrear(audio_b[b_continua - 2:int(posiciones[-1]) + 4], posiciones - (b_continua - 2)).astype(np.float32) * g_b
         b_continua = int(round(posiciones[-1] + 1.0))
 
     # El limitador actúa solo donde suenan las dos canciones; en los extremos la mezcla es igual
@@ -800,6 +883,6 @@ def preparar(audio_a, ana_a, audio_b, ana_b, plan, cancelado=None):
                 antes = _de_regiones(plan.get("regiones_a"), fuente_loop, a0)
                 if antes is not None:
                     solo_voz[fuente_loop:a0] = antes["voz"]
-            voces = voces + _loop_que_se_achica(solo_voz, a0, beats_a, n, fuente_loop) * ganancia_a
+            voces = voces + _loop_que_se_achica(solo_voz, a0, beats_a, n, fuente_loop) * ganancia_a * g_a
         resultado["voz"] = voces
     return resultado
