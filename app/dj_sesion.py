@@ -119,6 +119,50 @@ def _pareja_probada(ruta_a, ruta_b):
     return _parejas.get(f"{os.path.basename(ruta_a)}|{os.path.basename(ruta_b)}")
 
 
+_RUTA_HISTORIAL = os.path.join(os.path.expanduser("~"), ".waveforge", "dj_historial.json")
+_historial = None
+
+
+def _leer_historial():
+    """{nombre de archivo: [veces que sonó, cuándo fue la última (segundos epoch)]}, entre sesiones:
+    así el DJ va usando todo el USB y no siempre las mismas que mejor puntúan."""
+    global _historial
+    if _historial is None:
+        try:
+            with open(_RUTA_HISTORIAL, encoding="utf-8") as f:
+                _historial = json.load(f)
+        except (OSError, ValueError):
+            _historial = {}
+    return _historial
+
+
+def _anotar_sonada(ruta):
+    historial = _leer_historial()
+    nombre = os.path.basename(ruta)
+    veces = historial.get(nombre, [0, 0])[0]
+    historial[nombre] = [veces + 1, time.time()]
+    try:
+        temporal = f"{_RUTA_HISTORIAL}.{os.getpid()}.tmp"
+        with open(temporal, "w", encoding="utf-8") as f:
+            json.dump(historial, f, ensure_ascii=False)
+        os.replace(temporal, _RUTA_HISTORIAL)
+    except OSError:
+        pass
+
+
+def _uso(ruta):
+    """(puntaje, razón) por lo que ya sonó en otras sesiones: la que nunca sonó suma, la que sonó
+    hace poco o muchas veces resta (se recupera con los días)."""
+    veces, cuando = _leer_historial().get(os.path.basename(ruta), [0, 0])
+    if not veces:
+        return 1.2, "todavía no sonó en tus sesiones"
+    dias = max(0.0, (time.time() - cuando) / 86400.0)
+    castigo = 1.8 * float(np.exp(-dias / 5.0)) + 0.2 * min(veces, 6)
+    if dias < 1:
+        return -castigo, "ya sonó hoy"
+    return -castigo, f"sonó {veces} {'vez' if veces == 1 else 'veces'}"
+
+
 def _guardar_creditos(datos):
     """Guarda sumando lo que otro proceso haya guardado mientras tanto (nadie pisa a nadie)."""
     try:
@@ -566,18 +610,31 @@ class SesionDJ:
             if self._racha < self._racha_objetivo and mismo:
                 pendientes = mismo
             elif otros:
-                pendientes = otros
+                # cambia a la familia que menos sonó en esta sesión (así pasan todos los géneros)
+                sonadas = [i for i in tuple(self._sonadas) if i < len(self.biblioteca)]
+                cuenta = {}
+                for i in sonadas:
+                    f = dj_versiones.familia(self.biblioteca[i]["genero"])
+                    cuenta[f] = cuenta.get(f, 0) + 1
+                familias = {dj_versiones.familia(self.biblioteca[i]["genero"]) for i in otros
+                            if self.biblioteca[i]["bpm"] is not None} or                     {dj_versiones.familia(self.biblioteca[i]["genero"]) for i in otros}
+                menor = min(cuenta.get(f, 0) for f in familias)
+                pocas = {f for f in familias if cuenta.get(f, 0) == menor}
+                pendientes = [i for i in otros if dj_versiones.familia(self.biblioteca[i]["genero"]) in pocas]
 
         # analizar candidatas hasta tener de dónde elegir (la biblioteca puede estar a medio analizar)
         con_datos = [i for i in pendientes if self.biblioteca[i]["bpm"] is not None]
         faltan = [i for i in pendientes if self.biblioteca[i]["bpm"] is None]
-        for i in self._rng.permutation(faltan)[:max(0, 14 - len(con_datos))]:
+        faltan = sorted(faltan, key=lambda i: (-_uso(self.biblioteca[i]["ruta"])[0], self._rng.random()))
+        for i in faltan[:max(0, 14 - len(con_datos))]:
             self._analizar_una(self.biblioteca[int(i)])
         con_datos = [i for i in pendientes if self.biblioteca[i]["bpm"] is not None]
         if not con_datos:
             return None
-        if bpm_actual is None:  # primera canción de la sesión
-            return int(self._rng.choice(con_datos))
+        if bpm_actual is None:  # primera canción de la sesión: una de las menos usadas
+            usos = np.array([_uso(self.biblioteca[i]["ruta"])[0] for i in con_datos])
+            menos = [i for i, u in zip(con_datos, usos) if u >= usos.max() - 0.3]
+            return int(self._rng.choice(menos))
 
         recomendadas = self._puntuar(actual, bpm_actual, con_datos, azar=True)
         return recomendadas[0]["indice"]
@@ -638,6 +695,12 @@ class SesionDJ:
                 razones.insert(0, razon)
             if dj_versiones.familia(c["genero"]) == dj_versiones.familia(cancion_actual["genero"])                     and c["genero"] != cancion_actual["genero"]:
                 puntaje += 0.75                                                         # género hermano (Reggaeton · X)
+            uso, razon_uso = _uso(c["ruta"])
+            puntaje += uso                                                              # rota todo el USB
+            if uso > 0:
+                razones.append(razon_uso)
+            elif uso < -0.8:
+                razones.append(razon_uso)
             probada = _pareja_probada(cancion_actual["ruta"], c["ruta"])
             if probada == "fluida":                                                     # ya se probó: queda fluida
                 puntaje += 0.8
@@ -686,7 +749,7 @@ class SesionDJ:
         """Lleva la cuenta del bloque y de la racha de género tras elegir una canción."""
         self._bloque_canciones += 1
         self._bloque_de[nueva] = self._bloque  # a qué parte del plan pertenece esta canción
-        if anterior is not None and self.biblioteca[anterior]["genero"] == self.biblioteca[nueva]["genero"]:
+        if anterior is not None and dj_versiones.familia(self.biblioteca[anterior]["genero"]) ==                 dj_versiones.familia(self.biblioteca[nueva]["genero"]):
             self._racha += 1
         else:
             self._racha, self._racha_objetivo = 1, int(self._rng.integers(3, 6))
@@ -888,6 +951,7 @@ class SesionDJ:
         if True:
             ana_a.pop("salida_auto_s", None)   # de otra vez que sonó (desde otro punto)
             self._actual = (indice, audio_a, ana_a, tramo_a)
+            _anotar_sonada(self.biblioteca[indice]["ruta"])
             self._al_evento("recomendaciones", "")
             # solo se guarda lo de la canción actual; lo de las demás se vuelve a anticipar
             actual_ruta = self.biblioteca[indice]["ruta"]
